@@ -1,0 +1,192 @@
+import logging
+import threading
+from dataclasses import dataclass, field, replace
+from datetime import timedelta
+
+import httpx
+import pytest
+
+import cloudflare
+from cloudflare_gfwlist_import.config import Settings
+from cloudflare_gfwlist_import.plan import ExistingRoute
+from cloudflare_gfwlist_import.sources import SourceError
+from cloudflare_gfwlist_import.sync import RunResult, run_sync
+
+TAG = "managed-by:cloudflare-gfwlist-import"
+GFW_URL = "https://lists.test/gfwlist.txt"
+EXTRA_URL = "https://lists.test/extra.txt"
+SETTINGS = Settings(
+    api_token="super-secret-token",
+    account_id="0123456789abcdef0123456789abcdef",
+    tunnel_id="f70ff985-a4ef-4643-bbbc-4a0ed4fc8415",
+    gfwlist_url=GFW_URL,
+    extra_lists=(),
+    sync_interval=timedelta(hours=6),
+    route_comment=TAG,
+    dry_run=False,
+    log_level="INFO",
+)
+
+
+def _status_error(status: int) -> cloudflare.APIStatusError:
+    request = httpx.Request("POST", "https://api.cloudflare.com/client/v4/x")
+    response = httpx.Response(status, request=request)
+    error_cls = {401: cloudflare.AuthenticationError, 403: cloudflare.PermissionDeniedError}.get(
+        status, cloudflare.APIStatusError
+    )
+    return error_cls(f"status {status}", response=response, body=None)
+
+
+@dataclass
+class FakeRoutesApi:
+    routes: list[ExistingRoute] = field(default_factory=list)
+    create_errors: dict[str, Exception] = field(default_factory=dict)
+    list_error: Exception | None = None
+    calls: list[tuple[str, str]] = field(default_factory=list)
+    on_write: object = None
+
+    def list_routes(self) -> list[ExistingRoute]:
+        if self.list_error:
+            raise self.list_error
+        return list(self.routes)
+
+    def create_route(self, hostname: str) -> None:
+        self.calls.append(("create", hostname))
+        if callable(self.on_write):
+            self.on_write()
+        if hostname in self.create_errors:
+            raise self.create_errors[hostname]
+
+    def delete_route(self, route_id: str) -> None:
+        self.calls.append(("delete", route_id))
+
+
+def _fetcher(lists: dict[str, str]):
+    def fetch(location: str) -> str:
+        if location not in lists:
+            raise SourceError(f"{location}: download failed")
+        return lists[location]
+
+    return fetch
+
+
+def _run(api: FakeRoutesApi, lists: dict[str, str], settings: Settings = SETTINGS, rejected=frozenset(), stop=None) -> RunResult:
+    paces: list[None] = []
+    result = run_sync(settings, api, _fetcher(lists), rejected, lambda: paces.append(None), stop or threading.Event())
+    assert len(paces) == len(api.calls)
+    return result
+
+
+def test_first_run_creates() -> None:
+    api = FakeRoutesApi()
+    result = _run(api, {GFW_URL: "||b.com\n||a.com\n"})
+    assert api.calls == [("create", "*.a.com"), ("create", "*.b.com"), ("create", "a.com"), ("create", "b.com")]
+    assert result == RunResult(
+        aborted=False, created=4, deleted=0, kept=0, rejected=0, transient_failures=0, rejected_hostnames=frozenset()
+    )
+    assert result.ok
+
+
+def test_removed_routes_deleted_after_creates() -> None:
+    api = FakeRoutesApi(routes=[ExistingRoute("1", "old.com", TAG), ExistingRoute("2", "a.com", TAG)])
+    result = _run(api, {GFW_URL: "||a.com\n"})
+    assert api.calls == [("create", "*.a.com"), ("delete", "1")]
+    assert (result.created, result.deleted, result.kept) == (1, 1, 1)
+
+
+def test_dry_run_no_writes() -> None:
+    api = FakeRoutesApi(routes=[ExistingRoute("1", "old.com", TAG)])
+    result = _run(api, {GFW_URL: "||a.com\n"}, settings=replace(SETTINGS, dry_run=True))
+    assert api.calls == []
+    assert result.ok
+    assert (result.created, result.deleted) == (0, 0)
+
+
+def test_source_failure_aborts_without_writes() -> None:
+    api = FakeRoutesApi(routes=[ExistingRoute("1", "old.com", TAG)])
+    result = _run(api, {GFW_URL: "||a.com\n"}, settings=replace(SETTINGS, extra_lists=(EXTRA_URL,)))
+    assert api.calls == []
+    assert result.aborted
+    assert not result.ok
+
+
+def test_gfwlist_zero_hosts_aborts_without_writes() -> None:
+    api = FakeRoutesApi(routes=[ExistingRoute("1", "a.com", TAG)])
+    result = _run(api, {GFW_URL: "<html><body>Rate limited</body></html>"})
+    assert api.calls == []
+    assert result.aborted
+
+
+def test_empty_extra_list_is_allowed() -> None:
+    api = FakeRoutesApi()
+    settings = replace(SETTINGS, extra_lists=(EXTRA_URL,))
+    result = _run(api, {GFW_URL: "||a.com\n", EXTRA_URL: ""}, settings=settings)
+    assert result.ok
+    assert result.created == 2
+
+
+def test_extra_list_merged() -> None:
+    api = FakeRoutesApi()
+    settings = replace(SETTINGS, extra_lists=(EXTRA_URL,))
+    _run(api, {GFW_URL: "||a.com\n", EXTRA_URL: "mine.example.org\n"}, settings=settings)
+    assert ("create", "mine.example.org") in api.calls
+    assert ("create", "*.mine.example.org") in api.calls
+
+
+def test_list_failure_aborts() -> None:
+    api = FakeRoutesApi(list_error=_status_error(500))
+    result = _run(api, {GFW_URL: "||a.com\n"})
+    assert result.aborted
+    assert api.calls == []
+
+
+def test_rejected_create_recorded_and_ok() -> None:
+    api = FakeRoutesApi(create_errors={"a.com": _status_error(400)})
+    result = _run(api, {GFW_URL: "||a.com\n"}, rejected=frozenset({"old.example"}))
+    assert result.ok
+    assert result.rejected == 1
+    assert result.rejected_hostnames == frozenset({"old.example", "a.com"})
+
+
+def test_previously_rejected_not_retried() -> None:
+    api = FakeRoutesApi()
+    result = _run(api, {GFW_URL: "||a.com\n"}, rejected=frozenset({"a.com"}))
+    assert api.calls == [("create", "*.a.com")]
+    assert result.rejected == 1
+
+
+def test_transient_failure_not_ok() -> None:
+    api = FakeRoutesApi(create_errors={"a.com": _status_error(503)})
+    result = _run(api, {GFW_URL: "||a.com\n"})
+    assert result.transient_failures == 1
+    assert not result.ok
+    assert result.rejected_hostnames == frozenset()
+
+
+def test_auth_error_aborts_run() -> None:
+    api = FakeRoutesApi(create_errors={"*.a.com": _status_error(401)})
+    result = _run(api, {GFW_URL: "||a.com\n||b.com\n"})
+    assert api.calls == [("create", "*.a.com")]
+    assert result.aborted
+
+
+def test_stop_event_halts_writes() -> None:
+    stop = threading.Event()
+    api = FakeRoutesApi(on_write=stop.set)
+    result = _run(api, {GFW_URL: "||a.com\n||b.com\n"}, stop=stop)
+    assert api.calls == [("create", "*.a.com")]
+    assert result.aborted
+
+
+def test_token_never_logged(caplog: pytest.LogCaptureFixture) -> None:
+    caplog.set_level(logging.DEBUG)
+    api = FakeRoutesApi(create_errors={"a.com": _status_error(400)})
+    _run(api, {GFW_URL: "||a.com\n"})
+    assert caplog.records
+    assert all("super-secret-token" not in record.getMessage() for record in caplog.records)
+
+
+def test_summary_logged(caplog: pytest.LogCaptureFixture) -> None:
+    caplog.set_level(logging.INFO)
+    _run(FakeRoutesApi(), {GFW_URL: "||a.com\n"})
+    assert any("created=2" in record.getMessage() for record in caplog.records)
