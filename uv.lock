@@ -57,6 +57,7 @@ source = { editable = "." }
 dependencies = [
     { name = "cloudflare" },
     { name = "httpx" },
+    { name = "idna" },
 ]
 
 [package.dev-dependencies]
@@ -71,6 +72,7 @@ dev = [
 requires-dist = [
     { name = "cloudflare", specifier = ">=5.10.0" },
     { name = "httpx", specifier = ">=0.29.0" },
+    { name = "idna", specifier = ">=3.10" },
 ]
 
 [package.metadata.requires-dev]

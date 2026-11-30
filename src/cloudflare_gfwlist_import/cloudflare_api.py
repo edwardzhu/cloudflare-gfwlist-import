@@ -12,7 +12,13 @@ LIST_PAGE_SIZE = 1000
 ErrorKind = Literal["rejected", "transient", "fatal"]
 
 
+class TunnelUnavailableError(Exception):
+    """The configured tunnel exists but has been deleted."""
+
+
 class RoutesApi(Protocol):
+    def check_tunnel(self) -> None: ...
+
     def list_routes(self) -> list[ExistingRoute]: ...
 
     def create_route(self, hostname: str) -> None: ...
@@ -36,6 +42,12 @@ class CloudflareRoutesApi:
         self._account_id = account_id
         self._tunnel_id = tunnel_id
         self._comment = comment
+
+    def check_tunnel(self) -> None:
+        """Raise if the tunnel is missing (API error) or deleted."""
+        tunnel = self._client.zero_trust.tunnels.cloudflared.get(self._tunnel_id, account_id=self._account_id)
+        if tunnel.deleted_at is not None:
+            raise TunnelUnavailableError(f"tunnel {self._tunnel_id} was deleted at {tunnel.deleted_at:%Y-%m-%d}")
 
     def list_routes(self) -> list[ExistingRoute]:
         pages = self._routes.list(
@@ -67,7 +79,7 @@ def classify_error(exc: Exception) -> ErrorKind:
     if isinstance(exc, (cloudflare.AuthenticationError, cloudflare.PermissionDeniedError)):
         return "fatal"
     if isinstance(exc, cloudflare.APIStatusError):
-        if exc.status_code == 429 or exc.status_code >= 500:
+        if exc.status_code in (408, 429) or exc.status_code >= 500:
             return "transient"
         return "rejected"
     return "transient"

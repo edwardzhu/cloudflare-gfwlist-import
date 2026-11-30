@@ -15,6 +15,8 @@ from cloudflare_gfwlist_import.sources import SourceError
 log = logging.getLogger(__name__)
 
 SAMPLE_SIZE = 10
+AUTOPROXY_HEADER = "[AutoProxy"
+LEADING_NOISE = "\ufeff \t\r\n"  # BOM and whitespace
 
 
 @dataclass(frozen=True)
@@ -57,9 +59,14 @@ def run_sync(
     if results is None:
         return _aborted(rejected)
     try:
+        api.check_tunnel()
         existing = api.list_routes()
     except Exception as exc:
-        log.error("listing tunnel routes failed (%s): %s; no changes made", classify_error(exc), exc)
+        log.error(
+            "cannot read tunnel %s or its routes (check CLOUDFLARE_TUNNEL_ID and the token): %s; no changes made",
+            settings.tunnel_id,
+            exc,
+        )
         return _aborted(rejected)
 
     desired = build_desired(results)
@@ -93,7 +100,10 @@ def run_sync(
 
 def _load_lists(settings: Settings, fetch: Callable[[str], str]) -> list[ParseResult] | None:
     try:
-        gfwlist = parse_rules(fetch(settings.gfwlist_url))
+        gfwlist_text = fetch(settings.gfwlist_url)
+        if not gfwlist_text.lstrip(LEADING_NOISE).startswith(AUTOPROXY_HEADER):
+            raise SourceError(f"{settings.gfwlist_url}: not a GFWList file (missing {AUTOPROXY_HEADER} header)")
+        gfwlist = parse_rules(gfwlist_text)
         extras = [parse_rules(fetch(location)) for location in settings.extra_lists]
     except SourceError as exc:
         log.error("loading lists failed: %s; no changes made", exc)

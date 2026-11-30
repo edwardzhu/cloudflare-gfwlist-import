@@ -42,8 +42,13 @@ class FakeRoutesApi:
     routes: list[ExistingRoute] = field(default_factory=list)
     create_errors: dict[str, Exception] = field(default_factory=dict)
     list_error: Exception | None = None
+    tunnel_error: Exception | None = None
     calls: list[tuple[str, str]] = field(default_factory=list)
     on_write: object = None
+
+    def check_tunnel(self) -> None:
+        if self.tunnel_error:
+            raise self.tunnel_error
 
     def list_routes(self) -> list[ExistingRoute]:
         if self.list_error:
@@ -61,11 +66,15 @@ class FakeRoutesApi:
         self.calls.append(("delete", route_id))
 
 
+AUTOPROXY_HEADER = "[AutoProxy 0.2.9]\n"
+
+
 def _fetcher(lists: dict[str, str]):
     def fetch(location: str) -> str:
         if location not in lists:
             raise SourceError(f"{location}: download failed")
-        return lists[location]
+        text = lists[location]
+        return AUTOPROXY_HEADER + text if location == GFW_URL and not text.startswith("<") else text
 
     return fetch
 
@@ -192,3 +201,26 @@ def test_summary_logged(caplog: pytest.LogCaptureFixture) -> None:
     caplog.set_level(logging.INFO)
     _run(FakeRoutesApi(), {GFW_URL: "||a.com\n"})
     assert any("created=2" in record.getMessage() for record in caplog.records)
+
+
+def test_gfwlist_html_with_links_aborts_without_writes() -> None:
+    html = '<html><head><link href="https://github.githubassets.com/x.css"></head>'
+    html += '<body><a href="https://docs.github.com/">Docs</a></body></html>'
+    api = FakeRoutesApi(routes=[ExistingRoute("1", "a.com", TAG)])
+    result = _run(api, {GFW_URL: html})
+    assert api.calls == []
+    assert result.aborted
+
+
+def test_gfwlist_without_autoproxy_header_aborts() -> None:
+    api = FakeRoutesApi(routes=[ExistingRoute("1", "a.com", TAG)])
+    result = run_sync(SETTINGS, api, lambda _: "||a.com\n", frozenset(), lambda: None, threading.Event())
+    assert api.calls == []
+    assert result.aborted
+
+
+def test_missing_tunnel_aborts_without_writes() -> None:
+    api = FakeRoutesApi(routes=[ExistingRoute("1", "old.com", TAG)], tunnel_error=_status_error(404))
+    result = _run(api, {GFW_URL: "||a.com\n"})
+    assert api.calls == []
+    assert result.aborted

@@ -96,3 +96,8 @@ def test_token_not_in_repr() -> None:
     settings = load_settings(REQUIRED)
     assert "secret-token-value" not in repr(settings)
     assert "secret-token-value" not in str(settings)
+
+
+def test_gfwlist_url_must_be_http() -> None:
+    with pytest.raises(ConfigError, match="GFWLIST_URL"):
+        load_settings({**REQUIRED, "GFWLIST_URL": "/data/gfwlist.txt"})

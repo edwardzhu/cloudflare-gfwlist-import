@@ -70,3 +70,9 @@ def test_rejected_skipped_and_counted() -> None:
     plan = make_plan(frozenset({"a.com", "bad.com"}), [], TAG, frozenset({"bad.com", "unrelated.com"}))
     assert plan.to_create == ("a.com",)
     assert plan.skipped_rejected == 1
+
+
+def test_same_route_listed_twice_is_kept_not_deleted() -> None:
+    route = _managed("1", "a.com")
+    plan = make_plan(frozenset({"a.com"}), [route, route], TAG, frozenset())
+    assert plan == SyncPlan(to_create=(), to_delete=(), kept=1, skipped_rejected=0)

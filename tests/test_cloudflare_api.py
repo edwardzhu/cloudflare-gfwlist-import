@@ -4,7 +4,7 @@ import httpx
 import pytest
 import respx
 
-from cloudflare_gfwlist_import.cloudflare_api import CloudflareRoutesApi, classify_error
+from cloudflare_gfwlist_import.cloudflare_api import CloudflareRoutesApi, TunnelUnavailableError, classify_error
 from cloudflare_gfwlist_import.plan import ExistingRoute
 
 ACCOUNT = "0123456789abcdef0123456789abcdef"
@@ -117,3 +117,40 @@ def test_classify_connection_error() -> None:
 
 def test_classify_unknown_exception_is_transient() -> None:
     assert classify_error(RuntimeError("weird")) == "transient"
+
+
+TUNNEL_URL = f"https://api.cloudflare.com/client/v4/accounts/{ACCOUNT}/cfd_tunnel/{TUNNEL}"
+
+
+def _tunnel(deleted_at: str | None) -> httpx.Response:
+    result = {"id": TUNNEL, "name": "vm", "deleted_at": deleted_at}
+    return httpx.Response(200, json={"success": True, "errors": [], "messages": [], "result": result})
+
+
+@respx.mock
+def test_check_tunnel_ok() -> None:
+    respx.get(TUNNEL_URL).mock(return_value=_tunnel(None))
+    _api().check_tunnel()
+
+
+@respx.mock
+def test_check_tunnel_deleted_raises() -> None:
+    respx.get(TUNNEL_URL).mock(return_value=_tunnel("2026-11-01T00:00:00Z"))
+    with pytest.raises(TunnelUnavailableError, match="deleted"):
+        _api().check_tunnel()
+
+
+@respx.mock
+def test_check_tunnel_not_found_raises() -> None:
+    respx.get(TUNNEL_URL).mock(return_value=_error(404))
+    with pytest.raises(Exception) as excinfo:
+        _api().check_tunnel()
+    assert classify_error(excinfo.value) == "rejected"
+
+
+@respx.mock
+def test_classify_408_is_transient() -> None:
+    respx.post(BASE).mock(return_value=_error(408))
+    with pytest.raises(Exception) as excinfo:
+        _api().create_route("a.com")
+    assert classify_error(excinfo.value) == "transient"

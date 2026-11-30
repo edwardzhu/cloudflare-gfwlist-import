@@ -69,3 +69,7 @@ def test_fixture_counts() -> None:
     assert result.exceptions == frozenset({"www.gov.tw", "tokenplus.app"})
     # IP literal, regex rule, regex exception.
     assert result.skipped == 3
+
+
+def test_rule_with_url_in_query_keeps_rule_host() -> None:
+    assert parse_rules("||google.com/url?q=http://foo.bar\n").hosts == frozenset({"google.com"})

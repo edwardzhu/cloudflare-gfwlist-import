@@ -57,7 +57,7 @@ def load_settings(env: Mapping[str, str] = os.environ) -> Settings:
         api_token=values["CLOUDFLARE_API_TOKEN"],
         account_id=values["CLOUDFLARE_ACCOUNT_ID"],
         tunnel_id=_parse_tunnel_id(values["CLOUDFLARE_TUNNEL_ID"]),
-        gfwlist_url=env.get("GFWLIST_URL", "").strip() or DEFAULT_GFWLIST_URL,
+        gfwlist_url=_parse_gfwlist_url(env.get("GFWLIST_URL", "").strip() or DEFAULT_GFWLIST_URL),
         extra_lists=_parse_extra_lists(env.get("EXTRA_LISTS", "")),
         sync_interval=_parse_named_duration(env.get("SYNC_INTERVAL", "").strip() or DEFAULT_SYNC_INTERVAL),
         route_comment=env.get("ROUTE_COMMENT", "").strip() or DEFAULT_ROUTE_COMMENT,
@@ -71,6 +71,12 @@ def _parse_tunnel_id(value: str) -> str:
         return str(uuid.UUID(value))
     except ValueError as exc:
         raise ConfigError(f"CLOUDFLARE_TUNNEL_ID must be a UUID, got {value!r}") from exc
+
+
+def _parse_gfwlist_url(value: str) -> str:
+    if not value.startswith(("http://", "https://")):
+        raise ConfigError(f"GFWLIST_URL must be an http(s) URL, got {value!r}")
+    return value
 
 
 def _parse_extra_lists(value: str) -> tuple[str, ...]:

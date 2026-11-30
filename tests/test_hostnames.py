@@ -56,3 +56,13 @@ def test_normalize_length_leaves_room_for_wildcard_prefix() -> None:
 
 def test_expand_host() -> None:
     assert expand_host("example.com") == ("example.com", "*.example.com")
+
+
+def test_url_inside_path_does_not_hijack_host() -> None:
+    assert normalize_host("example.com/r?u=https://evil.org/x") == "example.com"
+    assert normalize_host("google.com/url?q=http://foo.bar") == "google.com"
+
+
+def test_normalize_uses_uts46_not_idna2003() -> None:
+    # IDNA 2003 maps ß to "ss", which is a different domain.
+    assert normalize_host("ß.de") == "xn--zca.de"

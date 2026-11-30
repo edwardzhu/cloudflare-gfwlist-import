@@ -59,3 +59,31 @@ def test_load_file(tmp_path: Path) -> None:
 def test_load_missing_file_raises(tmp_path: Path) -> None:
     with httpx.Client() as client, pytest.raises(SourceError, match="nope.txt"):
         load_source(str(tmp_path / "nope.txt"), client)
+
+
+HTML_ERROR_PAGE = b"""<!DOCTYPE html>
+<html><head><link rel="stylesheet" href="https://github.githubassets.com/assets/site.css">
+<title>Page not found</title></head>
+<body><a href="https://docs.github.com/">Docs</a></body></html>
+"""
+
+
+def test_decode_html_page_raises() -> None:
+    with pytest.raises(SourceError, match="HTML"):
+        decode_list(HTML_ERROR_PAGE)
+    with pytest.raises(SourceError, match="HTML"):
+        decode_list(b"\xef\xbb\xbf  \n<html><body>captive portal</body></html>")
+
+
+@respx.mock
+def test_load_url_html_200_raises() -> None:
+    respx.get("https://lists.test/gfwlist.txt").mock(
+        return_value=httpx.Response(200, content=HTML_ERROR_PAGE, headers={"content-type": "text/html; charset=utf-8"})
+    )
+    with httpx.Client() as client, pytest.raises(SourceError, match="gfwlist.txt"):
+        load_source("https://lists.test/gfwlist.txt", client)
+
+
+def test_load_invalid_url_raises_source_error() -> None:
+    with httpx.Client() as client, pytest.raises(SourceError):
+        load_source("http://\x00/", client)

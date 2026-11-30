@@ -3,12 +3,15 @@
 import ipaddress
 import re
 
+import idna
+
 # Route hostnames must be < 255 characters, and every host also yields "*." + host.
 MAX_HOST_LENGTH = 252
 WILDCARD_PREFIX = "*."
 
 _LABEL_RE = re.compile(r"^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$")
 _HOST_TERMINATORS = re.compile(r"[/?#^|]")
+_SCHEME_RE = re.compile(r"^[a-z][a-z0-9+.-]*://", re.IGNORECASE)
 
 
 def normalize_host(raw: str) -> str | None:
@@ -19,8 +22,7 @@ def normalize_host(raw: str) -> str | None:
     invalid labels, or too long).
     """
     host = raw.strip()
-    if "://" in host:
-        host = host.split("://", 1)[1]
+    host = _SCHEME_RE.sub("", host, count=1)
     host = _HOST_TERMINATORS.split(host, maxsplit=1)[0]
     if host.startswith("["):
         return None  # bracketed IPv6 literal
@@ -37,7 +39,8 @@ def normalize_host(raw: str) -> str | None:
     if _is_ip_literal(host):
         return None
     try:
-        host = host.lower().encode("idna").decode("ascii")
+        # UTS #46 (IDNA 2008) mapping: unlike the stdlib "idna" codec, keeps ß as ß.
+        host = idna.encode(host, uts46=True).decode("ascii")
     except UnicodeError:
         return None
     if len(host) > MAX_HOST_LENGTH:

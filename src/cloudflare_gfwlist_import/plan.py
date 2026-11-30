@@ -50,8 +50,12 @@ def make_plan(
     foreign = frozenset(canonical(route.hostname) for route in existing if route.comment != comment)
 
     seen: set[str] = set()
+    seen_ids: set[str] = set()
     to_delete: list[ExistingRoute] = []
     for route in managed:
+        if route.id in seen_ids:
+            continue  # the same route returned twice by pagination
+        seen_ids.add(route.id)
         key = canonical(route.hostname)
         if key not in wanted or key in seen:
             to_delete.append(route)
