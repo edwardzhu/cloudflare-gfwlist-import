@@ -7,6 +7,7 @@ authors = [{ name = "Edward Zhu", email = "edward.zr.zhu@gmail.com" }]
 requires-python = ">=3.14"
 dependencies = [
     "cloudflare>=5.10.0",
+    "httpx>=0.29.0",
 ]
 
 [project.scripts]
