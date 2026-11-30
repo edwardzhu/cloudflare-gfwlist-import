@@ -42,14 +42,15 @@ jobs:
       - name: Compute image names
         id: images
         run: |
+          images="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/${IMAGE_NAME}"
+          if [ -n "${DOCKERHUB_USERNAME}" ]; then
+            images="${images}"$'\n'"docker.io/${DOCKERHUB_USERNAME}/${IMAGE_NAME}"
+          else
+            echo "::notice::DOCKERHUB_USERNAME secret not set; skipping Docker Hub"
+          fi
           {
             echo "list<<EOF"
-            echo "ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/${IMAGE_NAME}"
-            if [ -n "${DOCKERHUB_USERNAME}" ]; then
-              echo "docker.io/${DOCKERHUB_USERNAME}/${IMAGE_NAME}"
-            else
-              echo "::notice::DOCKERHUB_USERNAME secret not set; skipping Docker Hub"
-            fi
+            echo "${images}"
             echo "EOF"
           } >> "$GITHUB_OUTPUT"
 
