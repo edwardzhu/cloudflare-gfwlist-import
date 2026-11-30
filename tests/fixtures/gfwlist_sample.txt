@@ -1,0 +1,28 @@
+[AutoProxy 0.2.9]
+! Checksum: B+pukUJsG8cHACpSKTZn9Q
+! Expires: 6h
+! Title: GFWList4LL (test sample)
+
+!##############General List Start###############
+|http://85.17.73.31/
+|http://img.dlsite.jp/
+|http://www.dmm.com/netgame
+|http://secure.hustler.com
+||google.com
+||googleapis.com
+||youtube.com
+||ytimg.com
+||twitter.com
+||x.com
+||yesasia.com.hk
+||yes123.com.tw
+www.aolnews.com
+iipdigital.usembassy.gov
+/^https?:\/\/[^\/]+blogspot\.(.*)/
+.wikipedia.org
+||GitHub.COM
+||google.com
+!---------------------Whitelist-----------------
+@@/^https?:\/\/(?=.*?(2x3|ni5|j5o))[a-z0-9.-]+\.xn--ngstr-lra8j\.com$
+@@||www.gov.tw
+@@||*.tokenplus.app
