@@ -33,7 +33,12 @@ def _page(routes: list[dict[str, object]], page: int) -> httpx.Response:
 
 
 def _error(status: int) -> httpx.Response:
-    body = {"success": False, "errors": [{"code": 1000 + status, "message": f"err {status}"}], "messages": [], "result": None}
+    body = {
+        "success": False,
+        "errors": [{"code": 1000 + status, "message": f"err {status}"}],
+        "messages": [],
+        "result": None,
+    }
     return httpx.Response(status, json=body)
 
 
@@ -61,7 +66,9 @@ def test_list_paginates_and_maps() -> None:
 @respx.mock
 def test_create_sends_body() -> None:
     route = respx.post(BASE).mock(
-        return_value=httpx.Response(200, json={"success": True, "errors": [], "messages": [], "result": _route("9", "a.com")})
+        return_value=httpx.Response(
+            200, json={"success": True, "errors": [], "messages": [], "result": _route("9", "a.com")}
+        )
     )
     _api().create_route("a.com")
     assert json.loads(route.calls[0].request.content) == {"hostname": "a.com", "tunnel_id": TUNNEL, "comment": TAG}
@@ -70,7 +77,9 @@ def test_create_sends_body() -> None:
 @respx.mock
 def test_delete_calls_id_path() -> None:
     route = respx.delete(f"{BASE}/route-1").mock(
-        return_value=httpx.Response(200, json={"success": True, "errors": [], "messages": [], "result": _route("route-1", "a.com")})
+        return_value=httpx.Response(
+            200, json={"success": True, "errors": [], "messages": [], "result": _route("route-1", "a.com")}
+        )
     )
     _api().delete_route("route-1")
     assert route.called
@@ -79,7 +88,17 @@ def test_delete_calls_id_path() -> None:
 @respx.mock
 @pytest.mark.parametrize(
     ("status", "kind"),
-    [(400, "rejected"), (404, "rejected"), (409, "rejected"), (422, "rejected"), (401, "fatal"), (403, "fatal"), (429, "transient"), (500, "transient"), (503, "transient")],
+    [
+        (400, "rejected"),
+        (404, "rejected"),
+        (409, "rejected"),
+        (422, "rejected"),
+        (401, "fatal"),
+        (403, "fatal"),
+        (429, "transient"),
+        (500, "transient"),
+        (503, "transient"),
+    ],
 )
 def test_classify_error(status: int, kind: str) -> None:
     respx.post(BASE).mock(return_value=_error(status))

@@ -19,7 +19,7 @@ def decode_list(body: bytes) -> str:
     if compact:
         try:
             return base64.b64decode(compact, validate=True).decode("utf-8")
-        except (binascii.Error, UnicodeDecodeError):
+        except binascii.Error, UnicodeDecodeError:
             pass  # not base64: treat the body as plain text
     try:
         return body.decode("utf-8")

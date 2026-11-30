@@ -3,10 +3,10 @@ import threading
 from dataclasses import dataclass, field, replace
 from datetime import timedelta
 
+import cloudflare
 import httpx
 import pytest
 
-import cloudflare
 from cloudflare_gfwlist_import.config import Settings
 from cloudflare_gfwlist_import.plan import ExistingRoute
 from cloudflare_gfwlist_import.sources import SourceError
@@ -70,7 +70,9 @@ def _fetcher(lists: dict[str, str]):
     return fetch
 
 
-def _run(api: FakeRoutesApi, lists: dict[str, str], settings: Settings = SETTINGS, rejected=frozenset(), stop=None) -> RunResult:
+def _run(
+    api: FakeRoutesApi, lists: dict[str, str], settings: Settings = SETTINGS, rejected=frozenset(), stop=None
+) -> RunResult:
     paces: list[None] = []
     result = run_sync(settings, api, _fetcher(lists), rejected, lambda: paces.append(None), stop or threading.Event())
     assert len(paces) == len(api.calls)

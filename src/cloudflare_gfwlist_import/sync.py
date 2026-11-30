@@ -41,6 +41,9 @@ class _WriteOutcome:
     aborted: bool
 
 
+_NO_WRITES = _WriteOutcome(created=0, deleted=0, newly_rejected=frozenset(), transient_failures=0, aborted=False)
+
+
 def run_sync(
     settings: Settings,
     api: RoutesApi,
@@ -62,10 +65,7 @@ def run_sync(
     desired = build_desired(results)
     plan = make_plan(desired, existing, settings.route_comment, rejected)
     _log_plan(plan, len(desired), dry_run=settings.dry_run)
-    if settings.dry_run:
-        outcome = _WriteOutcome(0, 0, frozenset(), 0, aborted=False)
-    else:
-        outcome = _apply(plan, api, pace, stop)
+    outcome = _NO_WRITES if settings.dry_run else _apply(plan, api, pace, stop)
 
     result = RunResult(
         aborted=outcome.aborted,
