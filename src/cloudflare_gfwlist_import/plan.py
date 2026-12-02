@@ -3,7 +3,7 @@
 from collections.abc import Sequence
 from dataclasses import dataclass
 
-from cloudflare_gfwlist_import.hostnames import expand_host
+from cloudflare_gfwlist_import.hostnames import expand_host, is_reserved
 from cloudflare_gfwlist_import.parser import ParseResult
 
 
@@ -27,11 +27,17 @@ def canonical(hostname: str) -> str:
     return hostname.strip().rstrip(".").lower()
 
 
+def reserved_hosts(results: Sequence[ParseResult]) -> frozenset[str]:
+    """Listed hosts that Cloudflare reserves for itself and won't accept as routes."""
+    return frozenset(host for result in results for host in result.hosts if is_reserved(host))
+
+
 def build_desired(results: Sequence[ParseResult]) -> frozenset[str]:
-    """Union hosts from every list, drop exception hosts, expand to route hostnames."""
+    """Union hosts from every list, drop exception and reserved hosts, expand to route hostnames."""
     hosts = frozenset().union(*(result.hosts for result in results))
     exceptions = frozenset().union(*(result.exceptions for result in results))
-    return frozenset(name for host in hosts - exceptions for name in expand_host(host))
+    usable = hosts - exceptions - reserved_hosts(results)
+    return frozenset(name for host in usable for name in expand_host(host))
 
 
 def make_plan(

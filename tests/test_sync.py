@@ -224,3 +224,12 @@ def test_missing_tunnel_aborts_without_writes() -> None:
     result = _run(api, {GFW_URL: "||a.com\n"})
     assert api.calls == []
     assert result.aborted
+
+
+def test_cloudflare_reserved_hosts_never_sent(caplog: pytest.LogCaptureFixture) -> None:
+    api = FakeRoutesApi()
+    with caplog.at_level(logging.INFO):
+        result = _run(api, {GFW_URL: "||a.com\n||cloudflarestatus.com\n||dns.cloudflare.com\n"})
+    assert api.calls == [("create", "*.a.com"), ("create", "a.com")]
+    assert result.ok
+    assert "Cloudflare-reserved hosts: cloudflarestatus.com, dns.cloudflare.com" in caplog.text

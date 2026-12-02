@@ -1,6 +1,6 @@
 import pytest
 
-from cloudflare_gfwlist_import.hostnames import expand_host, normalize_host
+from cloudflare_gfwlist_import.hostnames import expand_host, is_reserved, normalize_host
 
 
 @pytest.mark.parametrize(
@@ -66,3 +66,21 @@ def test_url_inside_path_does_not_hijack_host() -> None:
 def test_normalize_uses_uts46_not_idna2003() -> None:
     # IDNA 2003 maps ß to "ss", which is a different domain.
     assert normalize_host("ß.de") == "xn--zca.de"
+
+
+@pytest.mark.parametrize(
+    ("host", "expected"),
+    [
+        ("cloudflarestatus.com", True),
+        ("www.cloudflarestatus.com", True),
+        ("dns.cloudflare.com", True),
+        ("cloudflare-dns.com", True),
+        ("one.one.one.one", True),
+        ("notcloudflarestatus.com", False),
+        ("cloudflarestatus.com.evil.net", False),
+        ("workers.dev", False),
+        ("example.com", False),
+    ],
+)
+def test_is_reserved(host: str, expected: bool) -> None:
+    assert is_reserved(host) is expected

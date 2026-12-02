@@ -3,13 +3,14 @@
 import logging
 import threading
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
+from typing import Literal
 
-from cloudflare_gfwlist_import.cloudflare_api import RoutesApi, classify_error
+from cloudflare_gfwlist_import.cloudflare_api import ErrorKind, RoutesApi, classify_error
 from cloudflare_gfwlist_import.config import Settings
 from cloudflare_gfwlist_import.parser import ParseResult, parse_rules
-from cloudflare_gfwlist_import.plan import SyncPlan, build_desired, make_plan
+from cloudflare_gfwlist_import.plan import SyncPlan, build_desired, make_plan, reserved_hosts
 from cloudflare_gfwlist_import.sources import SourceError
 
 log = logging.getLogger(__name__)
@@ -43,6 +44,17 @@ class _WriteOutcome:
     aborted: bool
 
 
+WriteAction = Literal["create", "delete"]
+WriteStatus = Literal["done"] | ErrorKind
+
+
+@dataclass(frozen=True)
+class _Write:
+    action: WriteAction
+    target: str  # hostname to create, or route id to delete
+    hostname: str
+
+
 _NO_WRITES = _WriteOutcome(created=0, deleted=0, newly_rejected=frozenset(), transient_failures=0, aborted=False)
 
 
@@ -62,13 +74,16 @@ def run_sync(
         api.check_tunnel()
         existing = api.list_routes()
     except Exception as exc:
-        log.error(
+        log.exception(
             "cannot read tunnel %s or its routes (check CLOUDFLARE_TUNNEL_ID and the token): %s; no changes made",
             settings.tunnel_id,
             exc,
         )
         return _aborted(rejected)
 
+    reserved = reserved_hosts(results)
+    if reserved:
+        log.info("skipping Cloudflare-reserved hosts: %s", ", ".join(sorted(reserved)))
     desired = build_desired(results)
     plan = make_plan(desired, existing, settings.route_comment, rejected)
     _log_plan(plan, len(desired), dry_run=settings.dry_run)
@@ -106,7 +121,7 @@ def _load_lists(settings: Settings, fetch: Callable[[str], str]) -> list[ParseRe
         gfwlist = parse_rules(gfwlist_text)
         extras = [parse_rules(fetch(location)) for location in settings.extra_lists]
     except SourceError as exc:
-        log.error("loading lists failed: %s; no changes made", exc)
+        log.exception("loading lists failed: %s; no changes made", exc)
         return None
     if not gfwlist.hosts:
         log.error("GFWList at %s contained no usable hosts; no changes made", settings.gfwlist_url)
@@ -122,34 +137,63 @@ def _load_lists(settings: Settings, fetch: Callable[[str], str]) -> list[ParseRe
 
 
 def _apply(plan: SyncPlan, api: RoutesApi, pace: Callable[[], None], stop: threading.Event) -> _WriteOutcome:
-    created = deleted = transient = 0
-    newly_rejected: set[str] = set()
-    writes = [("create", h, h) for h in plan.to_create] + [("delete", r.id, r.hostname) for r in plan.to_delete]
-    for action, target, hostname in writes:
+    """Run the planned writes in order, stopping early on a stop request or an auth failure."""
+    attempts: list[tuple[_Write, WriteStatus]] = []
+    for write in _planned_writes(plan):
         if stop.is_set():
             log.warning("stop requested; skipping remaining writes")
-            return _WriteOutcome(created, deleted, frozenset(newly_rejected), transient, aborted=True)
+            return _tally(attempts, aborted=True)
         pace()
-        try:
-            if action == "create":
-                api.create_route(target)
-                created += 1
-            else:
-                api.delete_route(target)
-                deleted += 1
-        except Exception as exc:
-            kind = classify_error(exc)
-            if kind == "fatal":
-                log.error("%s %s failed with an authentication error, aborting run: %s", action, hostname, exc)
-                return _WriteOutcome(created, deleted, frozenset(newly_rejected), transient, aborted=True)
-            if kind == "rejected":
-                log.warning("%s %s rejected by Cloudflare: %s", action, hostname, exc)
-                if action == "create":
-                    newly_rejected.add(hostname)
-            else:
-                log.error("%s %s failed, will retry next run: %s", action, hostname, exc)
-                transient += 1
-    return _WriteOutcome(created, deleted, frozenset(newly_rejected), transient, aborted=False)
+        status = _perform(write, api)
+        attempts.append((write, status))
+        if status == "fatal":
+            return _tally(attempts, aborted=True)
+    return _tally(attempts, aborted=False)
+
+
+def _planned_writes(plan: SyncPlan) -> list[_Write]:
+    creates = [_Write("create", target=host, hostname=host) for host in plan.to_create]
+    deletes = [_Write("delete", target=route.id, hostname=route.hostname) for route in plan.to_delete]
+    return creates + deletes
+
+
+def _perform(write: _Write, api: RoutesApi) -> WriteStatus:
+    try:
+        if write.action == "create":
+            api.create_route(write.target)
+        else:
+            api.delete_route(write.target)
+    except Exception as exc:
+        return _report_failure(write, exc)
+    return "done"
+
+
+def _report_failure(write: _Write, exc: Exception) -> ErrorKind:
+    """Log a failed write at the right level; must be called while handling ``exc``."""
+    kind = classify_error(exc)
+    if kind == "fatal":
+        log.exception("%s %s failed with an authentication error, aborting run: %s", write.action, write.hostname, exc)
+    elif kind == "rejected":
+        log.warning("%s %s rejected by Cloudflare: %s", write.action, write.hostname, exc)
+    else:
+        log.exception("%s %s failed, will retry next run: %s", write.action, write.hostname, exc)
+    return kind
+
+
+def _tally(attempts: Sequence[tuple[_Write, WriteStatus]], *, aborted: bool) -> _WriteOutcome:
+    def count(action: WriteAction, status: WriteStatus) -> int:
+        return sum(1 for write, result in attempts if write.action == action and result == status)
+
+    return _WriteOutcome(
+        created=count("create", "done"),
+        deleted=count("delete", "done"),
+        # A rejected delete stays listed, so it is retried next run; only creates are remembered.
+        newly_rejected=frozenset(
+            write.hostname for write, result in attempts if write.action == "create" and result == "rejected"
+        ),
+        transient_failures=sum(1 for _, result in attempts if result == "transient"),
+        aborted=aborted,
+    )
 
 
 def _log_plan(plan: SyncPlan, desired_count: int, *, dry_run: bool) -> None:
