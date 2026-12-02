@@ -85,7 +85,7 @@ def run_sync(
     if reserved:
         log.info("skipping Cloudflare-reserved hosts: %s", ", ".join(sorted(reserved)))
     desired = build_desired(results)
-    plan = make_plan(desired, existing, settings.route_comment, rejected)
+    plan = make_plan(desired, existing, settings.route_comment, rejected, tunnel_id=settings.tunnel_id)
     _log_plan(plan, len(desired), dry_run=settings.dry_run)
     outcome = _NO_WRITES if settings.dry_run else _apply(plan, api, pace, stop)
 
@@ -199,14 +199,17 @@ def _tally(attempts: Sequence[tuple[_Write, WriteStatus]], *, aborted: bool) -> 
 def _log_plan(plan: SyncPlan, desired_count: int, *, dry_run: bool) -> None:
     prefix = "dry run plan" if dry_run else "plan"
     log.info(
-        "%s: desired=%d keep=%d create=%d delete=%d skipped_previously_rejected=%d",
+        "%s: desired=%d keep=%d create=%d delete=%d skipped_previously_rejected=%d skipped_other_tunnel=%d",
         prefix,
         desired_count,
         plan.kept,
         len(plan.to_create),
         len(plan.to_delete),
         plan.skipped_rejected,
+        len(plan.routed_elsewhere),
     )
+    if plan.routed_elsewhere:
+        log.info("%s: already routed to another tunnel e.g. %s", prefix, ", ".join(plan.routed_elsewhere[:SAMPLE_SIZE]))
     if plan.to_create:
         log.info("%s: create e.g. %s", prefix, ", ".join(plan.to_create[:SAMPLE_SIZE]))
     if plan.to_delete:

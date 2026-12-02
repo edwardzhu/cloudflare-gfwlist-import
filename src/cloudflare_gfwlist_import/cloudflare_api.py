@@ -50,14 +50,18 @@ class CloudflareRoutesApi:
             raise TunnelUnavailableError(f"tunnel {self._tunnel_id} was deleted at {tunnel.deleted_at:%Y-%m-%d}")
 
     def list_routes(self) -> list[ExistingRoute]:
+        """Every live hostname route in the account, on any tunnel.
+
+        A hostname can be routed to one tunnel only, so routes on other tunnels
+        must be seen too, or creating them fails with error 1108.
+        """
         pages = self._routes.list(
             account_id=self._account_id,
-            tunnel_id=self._tunnel_id,
             is_deleted=False,
             per_page=LIST_PAGE_SIZE,
         )
         return [
-            ExistingRoute(id=route.id, hostname=route.hostname, comment=route.comment)
+            ExistingRoute(id=route.id, hostname=route.hostname, comment=route.comment, tunnel_id=route.tunnel_id)
             for route in pages
             if route.id and route.hostname
         ]

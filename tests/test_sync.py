@@ -13,12 +13,13 @@ from cloudflare_gfwlist_import.sources import SourceError
 from cloudflare_gfwlist_import.sync import RunResult, run_sync
 
 TAG = "managed-by:cloudflare-gfwlist-import"
+TUNNEL = "f70ff985-a4ef-4643-bbbc-4a0ed4fc8415"
 GFW_URL = "https://lists.test/gfwlist.txt"
 EXTRA_URL = "https://lists.test/extra.txt"
 SETTINGS = Settings(
     api_token="super-secret-token",
     account_id="0123456789abcdef0123456789abcdef",
-    tunnel_id="f70ff985-a4ef-4643-bbbc-4a0ed4fc8415",
+    tunnel_id=TUNNEL,
     gfwlist_url=GFW_URL,
     extra_lists=(),
     sync_interval=timedelta(hours=6),
@@ -99,14 +100,14 @@ def test_first_run_creates() -> None:
 
 
 def test_removed_routes_deleted_after_creates() -> None:
-    api = FakeRoutesApi(routes=[ExistingRoute("1", "old.com", TAG), ExistingRoute("2", "a.com", TAG)])
+    api = FakeRoutesApi(routes=[ExistingRoute("1", "old.com", TAG, TUNNEL), ExistingRoute("2", "a.com", TAG, TUNNEL)])
     result = _run(api, {GFW_URL: "||a.com\n"})
     assert api.calls == [("create", "*.a.com"), ("delete", "1")]
     assert (result.created, result.deleted, result.kept) == (1, 1, 1)
 
 
 def test_dry_run_no_writes() -> None:
-    api = FakeRoutesApi(routes=[ExistingRoute("1", "old.com", TAG)])
+    api = FakeRoutesApi(routes=[ExistingRoute("1", "old.com", TAG, TUNNEL)])
     result = _run(api, {GFW_URL: "||a.com\n"}, settings=replace(SETTINGS, dry_run=True))
     assert api.calls == []
     assert result.ok
@@ -114,7 +115,7 @@ def test_dry_run_no_writes() -> None:
 
 
 def test_source_failure_aborts_without_writes() -> None:
-    api = FakeRoutesApi(routes=[ExistingRoute("1", "old.com", TAG)])
+    api = FakeRoutesApi(routes=[ExistingRoute("1", "old.com", TAG, TUNNEL)])
     result = _run(api, {GFW_URL: "||a.com\n"}, settings=replace(SETTINGS, extra_lists=(EXTRA_URL,)))
     assert api.calls == []
     assert result.aborted
@@ -122,7 +123,7 @@ def test_source_failure_aborts_without_writes() -> None:
 
 
 def test_gfwlist_zero_hosts_aborts_without_writes() -> None:
-    api = FakeRoutesApi(routes=[ExistingRoute("1", "a.com", TAG)])
+    api = FakeRoutesApi(routes=[ExistingRoute("1", "a.com", TAG, TUNNEL)])
     result = _run(api, {GFW_URL: "<html><body>Rate limited</body></html>"})
     assert api.calls == []
     assert result.aborted
@@ -206,21 +207,21 @@ def test_summary_logged(caplog: pytest.LogCaptureFixture) -> None:
 def test_gfwlist_html_with_links_aborts_without_writes() -> None:
     html = '<html><head><link href="https://github.githubassets.com/x.css"></head>'
     html += '<body><a href="https://docs.github.com/">Docs</a></body></html>'
-    api = FakeRoutesApi(routes=[ExistingRoute("1", "a.com", TAG)])
+    api = FakeRoutesApi(routes=[ExistingRoute("1", "a.com", TAG, TUNNEL)])
     result = _run(api, {GFW_URL: html})
     assert api.calls == []
     assert result.aborted
 
 
 def test_gfwlist_without_autoproxy_header_aborts() -> None:
-    api = FakeRoutesApi(routes=[ExistingRoute("1", "a.com", TAG)])
+    api = FakeRoutesApi(routes=[ExistingRoute("1", "a.com", TAG, TUNNEL)])
     result = run_sync(SETTINGS, api, lambda _: "||a.com\n", frozenset(), lambda: None, threading.Event())
     assert api.calls == []
     assert result.aborted
 
 
 def test_missing_tunnel_aborts_without_writes() -> None:
-    api = FakeRoutesApi(routes=[ExistingRoute("1", "old.com", TAG)], tunnel_error=_status_error(404))
+    api = FakeRoutesApi(routes=[ExistingRoute("1", "old.com", TAG, TUNNEL)], tunnel_error=_status_error(404))
     result = _run(api, {GFW_URL: "||a.com\n"})
     assert api.calls == []
     assert result.aborted
@@ -233,3 +234,13 @@ def test_cloudflare_reserved_hosts_never_sent(caplog: pytest.LogCaptureFixture) 
     assert api.calls == [("create", "*.a.com"), ("create", "a.com")]
     assert result.ok
     assert "Cloudflare-reserved hosts: cloudflarestatus.com, dns.cloudflare.com" in caplog.text
+
+
+def test_hostname_on_other_tunnel_not_created(caplog: pytest.LogCaptureFixture) -> None:
+    elsewhere = ExistingRoute("7", "*.a.com", "hand-made", "0b0b0b0b-0000-4000-8000-000000000000")
+    api = FakeRoutesApi(routes=[elsewhere])
+    with caplog.at_level(logging.INFO):
+        result = _run(api, {GFW_URL: "||a.com\n"})
+    assert api.calls == [("create", "a.com")]
+    assert result.ok
+    assert "already routed to another tunnel e.g. *.a.com" in caplog.text
