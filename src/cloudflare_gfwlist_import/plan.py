@@ -1,6 +1,6 @@
 """Pure diff between the desired route hostnames and the routes that exist."""
 
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 
 from cloudflare_gfwlist_import.hostnames import WILDCARD_PREFIX, is_reserved, route_hostname
@@ -10,7 +10,7 @@ from cloudflare_gfwlist_import.parser import ParseResult
 @dataclass(frozen=True)
 class ExistingRoute:
     id: str
-    hostname: str
+    hostname: str  # for a network route, its CIDR
     comment: str | None
     tunnel_id: str | None
 
@@ -21,7 +21,7 @@ class SyncPlan:
     to_delete: tuple[ExistingRoute, ...]
     kept: int
     skipped_rejected: int
-    routed_elsewhere: tuple[str, ...]  # desired hostnames another tunnel already routes
+    routed_elsewhere: tuple[str, ...]  # desired targets another tunnel already routes
 
 
 def canonical(hostname: str) -> str:
@@ -53,8 +53,12 @@ def make_plan(
     rejected: frozenset[str],
     *,
     tunnel_id: str,
+    key: Callable[[str], str] = canonical,
 ) -> SyncPlan:
     """Decide which managed routes to create and delete.
+
+    Works for hostname routes and network (CIDR) routes alike: ``key`` maps a
+    route target to the form Cloudflare compares (``canonical`` for hostnames).
 
     ``existing`` holds every route in the account. Only routes on ``tunnel_id``
     whose comment is exactly ``comment`` are managed. Every other route is
@@ -63,32 +67,30 @@ def make_plan(
     """
     wanted: dict[str, str] = {}  # comparison key -> hostname to send
     for name in sorted(desired):  # "*.a.com" sorts before "a.com", so the wildcard form wins
-        wanted.setdefault(canonical(name), name)
-    rejected_keys = frozenset(canonical(name) for name in rejected)
+        wanted.setdefault(key(name), name)
+    rejected_keys = frozenset(key(name) for name in rejected)
     on_tunnel = [route for route in existing if same_tunnel(route.tunnel_id, tunnel_id)]
     managed = [route for route in on_tunnel if route.comment == comment]
-    foreign_here = frozenset(canonical(route.hostname) for route in on_tunnel if route.comment != comment)
-    elsewhere = frozenset(
-        canonical(route.hostname) for route in existing if not same_tunnel(route.tunnel_id, tunnel_id)
-    )
+    foreign_here = frozenset(key(route.hostname) for route in on_tunnel if route.comment != comment)
+    elsewhere = frozenset(key(route.hostname) for route in existing if not same_tunnel(route.tunnel_id, tunnel_id))
 
-    kept, to_delete = _keep_or_delete(managed, frozenset(wanted))
+    kept, to_delete = _keep_or_delete(managed, frozenset(wanted), key)
     missing = wanted.keys() - kept - foreign_here
     routed_elsewhere = missing & elsewhere
     blocked = (missing - routed_elsewhere) & rejected_keys
     return SyncPlan(
-        to_create=tuple(sorted(wanted[key] for key in missing - routed_elsewhere - blocked)),
+        to_create=tuple(sorted(wanted[k] for k in missing - routed_elsewhere - blocked)),
         to_delete=to_delete,
         kept=len(kept),
         skipped_rejected=len(blocked),
-        routed_elsewhere=tuple(sorted(wanted[key] for key in routed_elsewhere)),
+        routed_elsewhere=tuple(sorted(wanted[k] for k in routed_elsewhere)),
     )
 
 
 def _keep_or_delete(
-    managed: Sequence[ExistingRoute], wanted: frozenset[str]
+    managed: Sequence[ExistingRoute], wanted: frozenset[str], key: Callable[[str], str]
 ) -> tuple[frozenset[str], tuple[ExistingRoute, ...]]:
-    """Keep the first managed route per wanted hostname; delete unwanted ones and duplicates."""
+    """Keep the first managed route per wanted target; delete unwanted ones and duplicates."""
     kept: set[str] = set()
     seen_ids: set[str] = set()
     to_delete: list[ExistingRoute] = []
@@ -96,11 +98,11 @@ def _keep_or_delete(
         if route.id in seen_ids:
             continue  # the same route returned twice by pagination
         seen_ids.add(route.id)
-        key = canonical(route.hostname)
-        if key not in wanted or key in kept:
+        route_key = key(route.hostname)
+        if route_key not in wanted or route_key in kept:
             to_delete.append(route)
         else:
-            kept.add(key)
+            kept.add(route_key)
     return frozenset(kept), tuple(to_delete)
 
 

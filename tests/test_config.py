@@ -41,6 +41,7 @@ def test_load_settings_defaults() -> None:
     assert settings.gfwlist_url == DEFAULT_GFWLIST_URL
     assert DEFAULT_GFWLIST_URL == "https://raw.githubusercontent.com/gfwlist/gfwlist/master/gfwlist.txt"
     assert settings.extra_lists == ()
+    assert settings.ip_lists == ()
     assert settings.sync_interval == timedelta(hours=6)
     assert settings.route_comment == DEFAULT_ROUTE_COMMENT == "managed-by:cloudflare-gfwlist-import"
     assert settings.dry_run is False
@@ -58,9 +59,11 @@ def test_load_settings_overrides(tmp_path: Path) -> None:
         "ROUTE_COMMENT": "mine",
         "DRY_RUN": "Yes",
         "LOG_LEVEL": "debug",
+        "IP_LISTS": f"{extra},https://lists.test/ips.txt",
     }
     settings = load_settings(env)
     assert settings.extra_lists == (str(extra), "https://lists.test/more.txt")
+    assert settings.ip_lists == (str(extra), "https://lists.test/ips.txt")
     assert settings.sync_interval == timedelta(hours=12)
     assert settings.route_comment == "mine"
     assert settings.dry_run is True
@@ -83,6 +86,11 @@ def test_bad_tunnel_uuid() -> None:
 def test_unreadable_extra_list(tmp_path: Path) -> None:
     with pytest.raises(ConfigError, match="EXTRA_LISTS"):
         load_settings({**REQUIRED, "EXTRA_LISTS": str(tmp_path / "missing.txt")})
+
+
+def test_unreadable_ip_list(tmp_path: Path) -> None:
+    with pytest.raises(ConfigError, match="IP_LISTS"):
+        load_settings({**REQUIRED, "IP_LISTS": str(tmp_path / "missing.txt")})
 
 
 def test_bad_dry_run_and_log_level() -> None:

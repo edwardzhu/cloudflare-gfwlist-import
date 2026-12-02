@@ -103,16 +103,18 @@ def test_delete_calls_id_path() -> None:
 )
 def test_classify_error(status: int, kind: str) -> None:
     respx.post(BASE).mock(return_value=_error(status))
+    api = _api()
     with pytest.raises(Exception) as excinfo:
-        _api().create_route("a.com")
+        api.create_route("a.com")
     assert classify_error(excinfo.value) == kind
 
 
 @respx.mock
 def test_classify_connection_error() -> None:
     respx.post(BASE).mock(side_effect=httpx.ConnectError("down"))
+    api = _api()
     with pytest.raises(Exception) as excinfo:
-        _api().create_route("a.com")
+        api.create_route("a.com")
     assert classify_error(excinfo.value) == "transient"
 
 
@@ -137,21 +139,72 @@ def test_check_tunnel_ok() -> None:
 @respx.mock
 def test_check_tunnel_deleted_raises() -> None:
     respx.get(TUNNEL_URL).mock(return_value=_tunnel("2026-11-01T00:00:00Z"))
+    api = _api()
     with pytest.raises(TunnelUnavailableError, match="deleted"):
-        _api().check_tunnel()
+        api.check_tunnel()
 
 
 @respx.mock
 def test_check_tunnel_not_found_raises() -> None:
     respx.get(TUNNEL_URL).mock(return_value=_error(404))
+    api = _api()
     with pytest.raises(Exception) as excinfo:
-        _api().check_tunnel()
+        api.check_tunnel()
     assert classify_error(excinfo.value) == "rejected"
 
 
 @respx.mock
 def test_classify_408_is_transient() -> None:
     respx.post(BASE).mock(return_value=_error(408))
+    api = _api()
     with pytest.raises(Exception) as excinfo:
-        _api().create_route("a.com")
+        api.create_route("a.com")
     assert classify_error(excinfo.value) == "transient"
+
+
+NETWORKS = f"https://api.cloudflare.com/client/v4/accounts/{ACCOUNT}/teamnet/routes"
+
+
+def _network(route_id: str, network: str, comment: str | None = TAG, tunnel_id: str = TUNNEL) -> dict[str, object]:
+    return {"id": route_id, "network": network, "comment": comment, "tunnel_id": tunnel_id, "tun_type": "cfd_tunnel"}
+
+
+@respx.mock
+def test_list_networks_paginates_and_maps() -> None:
+    route = respx.get(NETWORKS)
+    route.side_effect = [
+        _page([_network("1", "1.2.3.4/32"), {"id": "x", "network": None}], 1),
+        _page([_network("2", "2001:db8::/32", None, OTHER_TUNNEL)], 2),
+        _page([], 3),
+    ]
+    networks = _api().list_networks()
+    assert networks == [
+        ExistingRoute(id="1", hostname="1.2.3.4/32", comment=TAG, tunnel_id=TUNNEL),
+        ExistingRoute(id="2", hostname="2001:db8::/32", comment=None, tunnel_id=OTHER_TUNNEL),
+    ]
+    first = route.calls[0].request.url.params
+    assert "tunnel_id" not in first
+    assert first["is_deleted"] == "false"
+    assert first["per_page"] == "1000"
+
+
+@respx.mock
+def test_create_network_sends_body() -> None:
+    route = respx.post(NETWORKS).mock(
+        return_value=httpx.Response(
+            200, json={"success": True, "errors": [], "messages": [], "result": _network("9", "1.2.3.4/32")}
+        )
+    )
+    _api().create_network("1.2.3.4/32")
+    assert json.loads(route.calls[0].request.content) == {"network": "1.2.3.4/32", "tunnel_id": TUNNEL, "comment": TAG}
+
+
+@respx.mock
+def test_delete_network_calls_id_path() -> None:
+    route = respx.delete(f"{NETWORKS}/route-1").mock(
+        return_value=httpx.Response(
+            200, json={"success": True, "errors": [], "messages": [], "result": _network("route-1", "1.2.3.4/32")}
+        )
+    )
+    _api().delete_network("route-1")
+    assert route.called
