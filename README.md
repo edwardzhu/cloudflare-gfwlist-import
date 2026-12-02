@@ -92,6 +92,10 @@ docker run ... \
   of a parent domain's wildcard.
 - Regex rules and IP addresses can't be hostname routes. They're skipped and
   counted in the logs.
+- Cloudflare's own domains (`cloudflare.com`, `cloudflare-dns.com`,
+  `cloudflare-ipfs.com`, `cloudflarestatus.com`, `one.one.one.one`, and their
+  subdomains) are skipped. Cloudflare rejects them with error 1110 "hostname is
+  reserved". To skip any other domain, add an `@@||domain` line to an extra list.
 - The current GFWList produces about 4,400 domains, so about 8,800 routes. The
   account limit is 50,000 routes (CIDR and hostname routes combined).
 

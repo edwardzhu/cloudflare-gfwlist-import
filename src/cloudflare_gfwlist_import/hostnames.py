@@ -9,6 +9,18 @@ import idna
 MAX_HOST_LENGTH = 252
 WILDCARD_PREFIX = "*."
 
+# Cloudflare's own domains. The hostname routes API refuses them with error 1110
+# "Hostname Route is invalid: hostname is reserved". Each entry covers its subdomains.
+RESERVED_DOMAINS = frozenset(
+    {
+        "cloudflare.com",
+        "cloudflare-dns.com",
+        "cloudflare-ipfs.com",
+        "cloudflarestatus.com",
+        "one.one.one.one",
+    }
+)
+
 _LABEL_RE = re.compile(r"^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$")
 _HOST_TERMINATORS = re.compile(r"[/?#^|]")
 _SCHEME_RE = re.compile(r"^[a-z][a-z0-9+.-]*://", re.IGNORECASE)
@@ -53,6 +65,11 @@ def normalize_host(raw: str) -> str | None:
 def expand_host(host: str) -> tuple[str, str]:
     """Return the route hostnames covering a host and its direct subdomains."""
     return host, WILDCARD_PREFIX + host
+
+
+def is_reserved(host: str) -> bool:
+    """True when the host is, or is under, a domain Cloudflare won't accept as a route."""
+    return any(host == domain or host.endswith("." + domain) for domain in RESERVED_DOMAINS)
 
 
 def _is_ip_literal(host: str) -> bool:

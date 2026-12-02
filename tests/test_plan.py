@@ -76,3 +76,10 @@ def test_same_route_listed_twice_is_kept_not_deleted() -> None:
     route = _managed("1", "a.com")
     plan = make_plan(frozenset({"a.com"}), [route, route], TAG, frozenset())
     assert plan == SyncPlan(to_create=(), to_delete=(), kept=1, skipped_rejected=0)
+
+
+def test_build_desired_drops_cloudflare_reserved_hosts() -> None:
+    gfw = ParseResult(
+        hosts=frozenset({"a.com", "cloudflarestatus.com", "dns.cloudflare.com"}), exceptions=frozenset(), skipped=0
+    )
+    assert build_desired([gfw]) == frozenset({"a.com", "*.a.com"})
