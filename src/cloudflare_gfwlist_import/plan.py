@@ -3,7 +3,7 @@
 from collections.abc import Sequence
 from dataclasses import dataclass
 
-from cloudflare_gfwlist_import.hostnames import expand_host, is_reserved
+from cloudflare_gfwlist_import.hostnames import WILDCARD_PREFIX, is_reserved, route_hostname
 from cloudflare_gfwlist_import.parser import ParseResult
 
 
@@ -25,8 +25,12 @@ class SyncPlan:
 
 
 def canonical(hostname: str) -> str:
-    """Comparison key for route hostnames: lowercase, no trailing dot."""
-    return hostname.strip().rstrip(".").lower()
+    """Comparison key for route hostnames, matching how Cloudflare saves them.
+
+    Cloudflare trims a leading wildcard and leading/trailing dots, so
+    ``*.example.com`` is saved as ``example.com``: they are one route.
+    """
+    return hostname.strip().lower().removeprefix(WILDCARD_PREFIX).strip(".")
 
 
 def reserved_hosts(results: Sequence[ParseResult]) -> frozenset[str]:
@@ -35,11 +39,11 @@ def reserved_hosts(results: Sequence[ParseResult]) -> frozenset[str]:
 
 
 def build_desired(results: Sequence[ParseResult]) -> frozenset[str]:
-    """Union hosts from every list, drop exception and reserved hosts, expand to route hostnames."""
+    """Union hosts from every list, drop exception and reserved hosts, map each to its route hostname."""
     hosts = frozenset().union(*(result.hosts for result in results))
     exceptions = frozenset().union(*(result.exceptions for result in results))
     usable = hosts - exceptions - reserved_hosts(results)
-    return frozenset(name for host in usable for name in expand_host(host))
+    return frozenset(route_hostname(host) for host in usable)
 
 
 def make_plan(
@@ -57,24 +61,27 @@ def make_plan(
     foreign: it is never deleted, and a desired hostname it already covers is not
     created again (Cloudflare allows each hostname on one tunnel only).
     """
-    wanted = frozenset(canonical(name) for name in desired)
-    on_tunnel = [route for route in existing if _same_tunnel(route.tunnel_id, tunnel_id)]
+    wanted: dict[str, str] = {}  # comparison key -> hostname to send
+    for name in sorted(desired):  # "*.a.com" sorts before "a.com", so the wildcard form wins
+        wanted.setdefault(canonical(name), name)
+    rejected_keys = frozenset(canonical(name) for name in rejected)
+    on_tunnel = [route for route in existing if same_tunnel(route.tunnel_id, tunnel_id)]
     managed = [route for route in on_tunnel if route.comment == comment]
     foreign_here = frozenset(canonical(route.hostname) for route in on_tunnel if route.comment != comment)
     elsewhere = frozenset(
-        canonical(route.hostname) for route in existing if not _same_tunnel(route.tunnel_id, tunnel_id)
+        canonical(route.hostname) for route in existing if not same_tunnel(route.tunnel_id, tunnel_id)
     )
 
-    kept, to_delete = _keep_or_delete(managed, wanted)
-    missing = wanted - kept - foreign_here
+    kept, to_delete = _keep_or_delete(managed, frozenset(wanted))
+    missing = wanted.keys() - kept - foreign_here
     routed_elsewhere = missing & elsewhere
-    blocked = (missing - routed_elsewhere) & rejected
+    blocked = (missing - routed_elsewhere) & rejected_keys
     return SyncPlan(
-        to_create=tuple(sorted(missing - routed_elsewhere - blocked)),
+        to_create=tuple(sorted(wanted[key] for key in missing - routed_elsewhere - blocked)),
         to_delete=to_delete,
         kept=len(kept),
         skipped_rejected=len(blocked),
-        routed_elsewhere=tuple(sorted(routed_elsewhere)),
+        routed_elsewhere=tuple(sorted(wanted[key] for key in routed_elsewhere)),
     )
 
 
@@ -97,6 +104,6 @@ def _keep_or_delete(
     return frozenset(kept), tuple(to_delete)
 
 
-def _same_tunnel(route_tunnel_id: str | None, tunnel_id: str) -> bool:
+def same_tunnel(route_tunnel_id: str | None, tunnel_id: str) -> bool:
     """A route with no tunnel ID is never treated as ours, so it is never deleted."""
     return route_tunnel_id is not None and route_tunnel_id.lower() == tunnel_id.lower()

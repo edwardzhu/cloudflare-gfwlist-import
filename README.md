@@ -104,7 +104,9 @@ docker run ... \
 
 ## How domains become routes
 
-- Each domain `example.com` becomes two routes: `example.com` and `*.example.com`.
+- Each domain `example.com` becomes one route, sent as `*.example.com`.
+  Cloudflare saves it as `example.com` and won't accept `example.com` as a second
+  route (error 1108), so a domain and its wildcard are always one route.
 - Cloudflare wildcards match exactly **one** label, so `a.b.example.com` isn't
   covered unless it's listed itself. This is a limit of hostname routes.
 - `@@` exception lines remove that exact domain. They can't carve a subdomain out
@@ -115,7 +117,7 @@ docker run ... \
   `cloudflare-ipfs.com`, `cloudflarestatus.com`, `one.one.one.one`, and their
   subdomains) are skipped. Cloudflare rejects them with error 1110 "hostname is
   reserved". To skip any other domain, add an `@@||domain` line to an extra list.
-- The current GFWList produces about 4,400 domains, so about 8,800 routes. The
+- The current GFWList produces about 4,400 domains, so about 4,400 routes. The
   account limit is 50,000 routes (CIDR and hostname routes combined).
 
 ## Behaviour and safety
@@ -123,7 +125,7 @@ docker run ... \
 - If any list fails to download, or GFWList yields no hosts, the run changes
   nothing and the next interval tries again.
 - Writes run one at a time, about 3 per second, to stay under Cloudflare's API
-  rate limit. The **first run takes roughly 45 minutes**; later runs make only a
+  rate limit. The **first run takes roughly 25 minutes**; later runs make only a
   handful of calls.
 - Hostnames that Cloudflare permanently rejects (for example, one routed to
   another tunnel between listing and creating) are logged and skipped until the
@@ -147,11 +149,10 @@ Hostname routes only take effect when:
 
 Hostname routes are documented for private apps. Before syncing the whole list,
 add one route by hand and confirm it works for a public site: in the tunnel's
-**Routes** tab, add a private hostname route for `ifconfig.me` (and
-`*.ifconfig.me`). Then run `curl ifconfig.me` from a WARP-connected device. It
-should print your tunnel host's public IP. While you're there, check whether
-`*.ifconfig.me` alone covers `ifconfig.me`. If it does, you only need the
-wildcard routes. Remove the test routes afterwards.
+**Routes** tab, add a private hostname route for `*.ifconfig.me` (the form this
+tool creates). Then run `curl ifconfig.me` and `curl www.ifconfig.me` from a
+WARP-connected device. Both should print your tunnel host's public IP. Remove
+the test route afterwards.
 
 ## Publishing (maintainers)
 

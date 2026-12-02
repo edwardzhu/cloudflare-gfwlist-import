@@ -92,9 +92,9 @@ def _run(
 def test_first_run_creates() -> None:
     api = FakeRoutesApi()
     result = _run(api, {GFW_URL: "||b.com\n||a.com\n"})
-    assert api.calls == [("create", "*.a.com"), ("create", "*.b.com"), ("create", "a.com"), ("create", "b.com")]
+    assert api.calls == [("create", "*.a.com"), ("create", "*.b.com")]
     assert result == RunResult(
-        aborted=False, created=4, deleted=0, kept=0, rejected=0, transient_failures=0, rejected_hostnames=frozenset()
+        aborted=False, created=2, deleted=0, kept=0, rejected=0, transient_failures=0, rejected_hostnames=frozenset()
     )
     assert result.ok
 
@@ -102,8 +102,8 @@ def test_first_run_creates() -> None:
 def test_removed_routes_deleted_after_creates() -> None:
     api = FakeRoutesApi(routes=[ExistingRoute("1", "old.com", TAG, TUNNEL), ExistingRoute("2", "a.com", TAG, TUNNEL)])
     result = _run(api, {GFW_URL: "||a.com\n"})
-    assert api.calls == [("create", "*.a.com"), ("delete", "1")]
-    assert (result.created, result.deleted, result.kept) == (1, 1, 1)
+    assert api.calls == [("delete", "1")]
+    assert (result.created, result.deleted, result.kept) == (0, 1, 1)
 
 
 def test_dry_run_no_writes() -> None:
@@ -134,15 +134,14 @@ def test_empty_extra_list_is_allowed() -> None:
     settings = replace(SETTINGS, extra_lists=(EXTRA_URL,))
     result = _run(api, {GFW_URL: "||a.com\n", EXTRA_URL: ""}, settings=settings)
     assert result.ok
-    assert result.created == 2
+    assert result.created == 1
 
 
 def test_extra_list_merged() -> None:
     api = FakeRoutesApi()
     settings = replace(SETTINGS, extra_lists=(EXTRA_URL,))
     _run(api, {GFW_URL: "||a.com\n", EXTRA_URL: "mine.example.org\n"}, settings=settings)
-    assert ("create", "mine.example.org") in api.calls
-    assert ("create", "*.mine.example.org") in api.calls
+    assert api.calls == [("create", "*.a.com"), ("create", "*.mine.example.org")]
 
 
 def test_list_failure_aborts() -> None:
@@ -153,22 +152,22 @@ def test_list_failure_aborts() -> None:
 
 
 def test_rejected_create_recorded_and_ok() -> None:
-    api = FakeRoutesApi(create_errors={"a.com": _status_error(400)})
+    api = FakeRoutesApi(create_errors={"*.a.com": _status_error(400)})
     result = _run(api, {GFW_URL: "||a.com\n"}, rejected=frozenset({"old.example"}))
     assert result.ok
     assert result.rejected == 1
-    assert result.rejected_hostnames == frozenset({"old.example", "a.com"})
+    assert result.rejected_hostnames == frozenset({"old.example", "*.a.com"})
 
 
 def test_previously_rejected_not_retried() -> None:
     api = FakeRoutesApi()
-    result = _run(api, {GFW_URL: "||a.com\n"}, rejected=frozenset({"a.com"}))
-    assert api.calls == [("create", "*.a.com")]
+    result = _run(api, {GFW_URL: "||a.com\n"}, rejected=frozenset({"*.a.com"}))
+    assert api.calls == []
     assert result.rejected == 1
 
 
 def test_transient_failure_not_ok() -> None:
-    api = FakeRoutesApi(create_errors={"a.com": _status_error(503)})
+    api = FakeRoutesApi(create_errors={"*.a.com": _status_error(503)})
     result = _run(api, {GFW_URL: "||a.com\n"})
     assert result.transient_failures == 1
     assert not result.ok
@@ -192,7 +191,7 @@ def test_stop_event_halts_writes() -> None:
 
 def test_token_never_logged(caplog: pytest.LogCaptureFixture) -> None:
     caplog.set_level(logging.DEBUG)
-    api = FakeRoutesApi(create_errors={"a.com": _status_error(400)})
+    api = FakeRoutesApi(create_errors={"*.a.com": _status_error(400)})
     _run(api, {GFW_URL: "||a.com\n"})
     assert caplog.records
     assert all("super-secret-token" not in record.getMessage() for record in caplog.records)
@@ -201,7 +200,7 @@ def test_token_never_logged(caplog: pytest.LogCaptureFixture) -> None:
 def test_summary_logged(caplog: pytest.LogCaptureFixture) -> None:
     caplog.set_level(logging.INFO)
     _run(FakeRoutesApi(), {GFW_URL: "||a.com\n"})
-    assert any("created=2" in record.getMessage() for record in caplog.records)
+    assert any("created=1" in record.getMessage() for record in caplog.records)
 
 
 def test_gfwlist_html_with_links_aborts_without_writes() -> None:
@@ -231,7 +230,7 @@ def test_cloudflare_reserved_hosts_never_sent(caplog: pytest.LogCaptureFixture) 
     api = FakeRoutesApi()
     with caplog.at_level(logging.INFO):
         result = _run(api, {GFW_URL: "||a.com\n||cloudflarestatus.com\n||dns.cloudflare.com\n"})
-    assert api.calls == [("create", "*.a.com"), ("create", "a.com")]
+    assert api.calls == [("create", "*.a.com")]
     assert result.ok
     assert "Cloudflare-reserved hosts: cloudflarestatus.com, dns.cloudflare.com" in caplog.text
 
@@ -241,6 +240,31 @@ def test_hostname_on_other_tunnel_not_created(caplog: pytest.LogCaptureFixture) 
     api = FakeRoutesApi(routes=[elsewhere])
     with caplog.at_level(logging.INFO):
         result = _run(api, {GFW_URL: "||a.com\n"})
-    assert api.calls == [("create", "a.com")]
+    assert api.calls == []
     assert result.ok
     assert "already routed to another tunnel e.g. *.a.com" in caplog.text
+
+
+def test_existing_routes_logged(caplog: pytest.LogCaptureFixture) -> None:
+    other = "0b0b0b0b-0000-4000-8000-000000000000"
+    api = FakeRoutesApi(
+        routes=[
+            ExistingRoute("1", "a.com", TAG, TUNNEL),
+            ExistingRoute("2", "manual.com", "hand-made", TUNNEL),
+            ExistingRoute("3", "*.b.com", None, other),
+        ]
+    )
+    with caplog.at_level(logging.DEBUG):
+        _run(api, {GFW_URL: "||a.com\n"}, settings=replace(SETTINGS, dry_run=True))
+    assert "existing routes: total=3 this_tunnel=2 (managed=1 other=1) other_tunnels=1" in caplog.text
+    assert f"existing routes: tunnel={other} count=1" in caplog.text
+    assert f"existing route: hostname=*.b.com tunnel={other} comment=None id=3" in caplog.text
+    assert f"existing route: hostname=a.com tunnel={TUNNEL} comment={TAG!r} id=1" in caplog.text
+
+
+def test_wildcard_route_listed_as_bare_domain_is_not_recreated() -> None:
+    # Cloudflare saves a route created as "*.12bet.com" as "12bet.com".
+    api = FakeRoutesApi(routes=[ExistingRoute("1", "12bet.com", TAG, TUNNEL)])
+    result = _run(api, {GFW_URL: "||12bet.com\n"})
+    assert api.calls == []
+    assert (result.created, result.deleted, result.kept) == (0, 0, 1)
