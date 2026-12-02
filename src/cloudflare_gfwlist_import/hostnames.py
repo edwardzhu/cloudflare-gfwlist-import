@@ -5,7 +5,7 @@ import re
 
 import idna
 
-# Route hostnames must be < 255 characters, and every host also yields "*." + host.
+# Route hostnames must be < 255 characters, and every route is sent as "*." + host.
 MAX_HOST_LENGTH = 252
 WILDCARD_PREFIX = "*."
 
@@ -62,9 +62,13 @@ def normalize_host(raw: str) -> str | None:
     return host
 
 
-def expand_host(host: str) -> tuple[str, str]:
-    """Return the route hostnames covering a host and its direct subdomains."""
-    return host, WILDCARD_PREFIX + host
+def route_hostname(host: str) -> str:
+    """The one route hostname for a host: ``*.host``.
+
+    Cloudflare saves ``*.host`` as ``host`` and rejects adding ``host`` again
+    (error 1108), so a host and its wildcard cannot be two separate routes.
+    """
+    return WILDCARD_PREFIX + host
 
 
 def is_reserved(host: str) -> bool:

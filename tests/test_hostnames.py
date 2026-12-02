@@ -1,6 +1,6 @@
 import pytest
 
-from cloudflare_gfwlist_import.hostnames import expand_host, is_reserved, normalize_host
+from cloudflare_gfwlist_import.hostnames import is_reserved, normalize_host, route_hostname
 
 
 @pytest.mark.parametrize(
@@ -54,8 +54,8 @@ def test_normalize_length_leaves_room_for_wildcard_prefix() -> None:
     assert normalize_host(_host_of_length(253)) is None
 
 
-def test_expand_host() -> None:
-    assert expand_host("example.com") == ("example.com", "*.example.com")
+def test_route_hostname_is_wildcard() -> None:
+    assert route_hostname("example.com") == "*.example.com"
 
 
 def test_url_inside_path_does_not_hijack_host() -> None:

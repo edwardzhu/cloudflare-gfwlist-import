@@ -3,6 +3,7 @@
 import logging
 import threading
 import time
+from collections import Counter
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
 from typing import Literal
@@ -10,7 +11,15 @@ from typing import Literal
 from cloudflare_gfwlist_import.cloudflare_api import ErrorKind, RoutesApi, classify_error
 from cloudflare_gfwlist_import.config import Settings
 from cloudflare_gfwlist_import.parser import ParseResult, parse_rules
-from cloudflare_gfwlist_import.plan import SyncPlan, build_desired, make_plan, reserved_hosts
+from cloudflare_gfwlist_import.plan import (
+    ExistingRoute,
+    SyncPlan,
+    build_desired,
+    canonical,
+    make_plan,
+    reserved_hosts,
+    same_tunnel,
+)
 from cloudflare_gfwlist_import.sources import SourceError
 
 log = logging.getLogger(__name__)
@@ -81,6 +90,7 @@ def run_sync(
         )
         return _aborted(rejected)
 
+    _log_existing(existing, settings)
     reserved = reserved_hosts(results)
     if reserved:
         log.info("skipping Cloudflare-reserved hosts: %s", ", ".join(sorted(reserved)))
@@ -194,6 +204,32 @@ def _tally(attempts: Sequence[tuple[_Write, WriteStatus]], *, aborted: bool) -> 
         transient_failures=sum(1 for _, result in attempts if result == "transient"),
         aborted=aborted,
     )
+
+
+def _log_existing(existing: Sequence[ExistingRoute], settings: Settings) -> None:
+    """Summarise the account's routes at INFO; list every route at DEBUG."""
+    here = [route for route in existing if same_tunnel(route.tunnel_id, settings.tunnel_id)]
+    managed = sum(1 for route in here if route.comment == settings.route_comment)
+    elsewhere = Counter(route.tunnel_id for route in existing if not same_tunnel(route.tunnel_id, settings.tunnel_id))
+    log.info(
+        "existing routes: total=%d this_tunnel=%d (managed=%d other=%d) other_tunnels=%d",
+        len(existing),
+        len(here),
+        managed,
+        len(here) - managed,
+        len(elsewhere),
+    )
+    for tunnel_id, count in elsewhere.most_common():
+        log.info("existing routes: tunnel=%s count=%d", tunnel_id, count)
+    if log.isEnabledFor(logging.DEBUG):
+        for route in sorted(existing, key=lambda r: (canonical(r.hostname), r.id)):
+            log.debug(
+                "existing route: hostname=%s tunnel=%s comment=%r id=%s",
+                route.hostname,
+                route.tunnel_id,
+                route.comment,
+                route.id,
+            )
 
 
 def _log_plan(plan: SyncPlan, desired_count: int, *, dry_run: bool) -> None:

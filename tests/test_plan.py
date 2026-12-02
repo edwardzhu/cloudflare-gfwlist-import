@@ -12,13 +12,15 @@ def _managed(route_id: str, hostname: str) -> ExistingRoute:
 
 def test_canonical() -> None:
     assert canonical("Example.COM.") == "example.com"
-    assert canonical("*.Example.com") == "*.example.com"
+    # Cloudflare saves "*.example.com" as "example.com": both are one route.
+    assert canonical("*.Example.com") == "example.com"
+    assert canonical(".example.com") == "example.com"
 
 
 def test_build_desired_expands_and_excepts() -> None:
     gfw = ParseResult(hosts=frozenset({"a.com", "b.com"}), exceptions=frozenset({"b.com"}), skipped=0)
     extra = ParseResult(hosts=frozenset({"c.com"}), exceptions=frozenset(), skipped=0)
-    assert build_desired([gfw, extra]) == frozenset({"a.com", "*.a.com", "c.com", "*.c.com"})
+    assert build_desired([gfw, extra]) == frozenset({"*.a.com", "*.c.com"})
 
 
 def test_build_desired_exception_from_any_list_applies() -> None:
@@ -33,9 +35,9 @@ def test_first_run_creates_all() -> None:
 
 
 def test_steady_state_noop() -> None:
-    existing = [_managed("1", "a.com"), _managed("2", "*.a.com")]
-    plan = make_plan(frozenset({"a.com", "*.a.com"}), existing, TAG, frozenset(), tunnel_id=TUNNEL)
-    assert plan == SyncPlan(to_create=(), to_delete=(), kept=2, skipped_rejected=0, routed_elsewhere=())
+    existing = [_managed("1", "a.com")]  # how Cloudflare lists a route created as "*.a.com"
+    plan = make_plan(frozenset({"*.a.com"}), existing, TAG, frozenset(), tunnel_id=TUNNEL)
+    assert plan == SyncPlan(to_create=(), to_delete=(), kept=1, skipped_rejected=0, routed_elsewhere=())
 
 
 def test_removed_host_deleted() -> None:
@@ -63,9 +65,9 @@ def test_duplicate_managed_routes_deleted() -> None:
 
 
 def test_case_and_trailing_dot_do_not_churn() -> None:
-    existing = [_managed("1", "Example.COM."), _managed("2", "*.EXAMPLE.com")]
-    plan = make_plan(frozenset({"example.com", "*.example.com"}), existing, TAG, frozenset(), tunnel_id=TUNNEL)
-    assert plan == SyncPlan(to_create=(), to_delete=(), kept=2, skipped_rejected=0, routed_elsewhere=())
+    existing = [_managed("1", "Example.COM.")]
+    plan = make_plan(frozenset({"*.example.com"}), existing, TAG, frozenset(), tunnel_id=TUNNEL)
+    assert plan == SyncPlan(to_create=(), to_delete=(), kept=1, skipped_rejected=0, routed_elsewhere=())
 
 
 def test_rejected_skipped_and_counted() -> None:
@@ -86,17 +88,17 @@ def test_build_desired_drops_cloudflare_reserved_hosts() -> None:
     gfw = ParseResult(
         hosts=frozenset({"a.com", "cloudflarestatus.com", "dns.cloudflare.com"}), exceptions=frozenset(), skipped=0
     )
-    assert build_desired([gfw]) == frozenset({"a.com", "*.a.com"})
+    assert build_desired([gfw]) == frozenset({"*.a.com"})
 
 
 def test_route_on_other_tunnel_blocks_create_and_is_never_deleted() -> None:
-    elsewhere = ExistingRoute(id="5", hostname="*.a.com", comment=TAG, tunnel_id=OTHER_TUNNEL)
+    elsewhere = ExistingRoute(id="5", hostname="a.com", comment=TAG, tunnel_id=OTHER_TUNNEL)
     obsolete_elsewhere = ExistingRoute(id="6", hostname="old.com", comment=TAG, tunnel_id=OTHER_TUNNEL)
     plan = make_plan(
-        frozenset({"a.com", "*.a.com"}), [elsewhere, obsolete_elsewhere], TAG, frozenset(), tunnel_id=TUNNEL
+        frozenset({"*.a.com", "*.b.com"}), [elsewhere, obsolete_elsewhere], TAG, frozenset(), tunnel_id=TUNNEL
     )
     assert plan == SyncPlan(
-        to_create=("a.com",), to_delete=(), kept=0, skipped_rejected=0, routed_elsewhere=("*.a.com",)
+        to_create=("*.b.com",), to_delete=(), kept=0, skipped_rejected=0, routed_elsewhere=("*.a.com",)
     )
 
 
@@ -110,3 +112,22 @@ def test_tunnel_id_compared_case_insensitively() -> None:
     route = ExistingRoute(id="1", hostname="old.com", comment=TAG, tunnel_id=TUNNEL.upper())
     plan = make_plan(frozenset(), [route], TAG, frozenset(), tunnel_id=TUNNEL)
     assert plan.to_delete == (route,)
+
+
+def test_wildcard_and_bare_domain_are_one_route() -> None:
+    literal = _managed("1", "*.a.com")
+    plan = make_plan(frozenset({"*.a.com"}), [literal], TAG, frozenset(), tunnel_id=TUNNEL)
+    assert plan == SyncPlan(to_create=(), to_delete=(), kept=1, skipped_rejected=0, routed_elsewhere=())
+
+
+def test_wildcard_and_bare_domain_listed_together_are_duplicates() -> None:
+    first, dup = _managed("1", "a.com"), _managed("2", "*.a.com")
+    plan = make_plan(frozenset({"*.a.com"}), [first, dup], TAG, frozenset(), tunnel_id=TUNNEL)
+    assert plan.to_delete == (dup,)
+    assert plan.kept == 1
+
+
+def test_rejected_matches_wildcard_insensitively() -> None:
+    plan = make_plan(frozenset({"*.bad.com"}), [], TAG, frozenset({"bad.com"}), tunnel_id=TUNNEL)
+    assert plan.to_create == ()
+    assert plan.skipped_rejected == 1
