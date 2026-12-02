@@ -1,0 +1,38 @@
+[project]
+name = "cloudflare-gfwlist-import"
+version = "0.1.0"
+description = "Import the GFW list to Cloudflare's tunnel routers"
+readme = "README.md"
+authors = [{ name = "Edward Zhu", email = "edward.zr.zhu@gmail.com" }]
+requires-python = ">=3.14"
+dependencies = [
+    "cloudflare>=5.10.0",
+    "httpx>=0.29.0",
+    "idna>=3.10",
+]
+
+[project.scripts]
+cloudflare-gfwlist-import = "cloudflare_gfwlist_import:main"
+
+[build-system]
+requires = ["uv_build>=0.13.5,<0.14.0"]
+build-backend = "uv_build"
+
+[dependency-groups]
+dev = [
+    "pytest>=9.2.0",
+    "pytest-cov>=7.1.0",
+    "respx>=0.23.1",
+    "ruff>=0.17.6",
+]
+
+[tool.ruff]
+line-length = 120
+target-version = "py314"
+
+[tool.ruff.lint]
+select = ["E", "F", "I", "B", "UP", "SIM"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "-ra"

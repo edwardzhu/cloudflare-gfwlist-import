@@ -1,0 +1,63 @@
+"""Hostname normalisation and validation for Cloudflare hostname routes."""
+
+import ipaddress
+import re
+
+import idna
+
+# Route hostnames must be < 255 characters, and every host also yields "*." + host.
+MAX_HOST_LENGTH = 252
+WILDCARD_PREFIX = "*."
+
+_LABEL_RE = re.compile(r"^[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$")
+_HOST_TERMINATORS = re.compile(r"[/?#^|]")
+_SCHEME_RE = re.compile(r"^[a-z][a-z0-9+.-]*://", re.IGNORECASE)
+
+
+def normalize_host(raw: str) -> str | None:
+    """Extract and normalise a hostname from a rule fragment, URL, or bare host.
+
+    Returns the lowercase ASCII (IDNA) hostname, or None when the input is not
+    a routable DNS name (IP literal, single label, wildcard in the middle,
+    invalid labels, or too long).
+    """
+    host = raw.strip()
+    host = _SCHEME_RE.sub("", host, count=1)
+    host = _HOST_TERMINATORS.split(host, maxsplit=1)[0]
+    if host.startswith("["):
+        return None  # bracketed IPv6 literal
+    if host.count(":") == 1:
+        host = host.split(":", 1)[0]
+    elif ":" in host:
+        return None  # bare IPv6 literal
+    host = host.rstrip(".")
+    if host.startswith(WILDCARD_PREFIX):
+        host = host[len(WILDCARD_PREFIX) :]
+    host = host.lstrip(".")
+    if not host or "*" in host or "." not in host:
+        return None
+    if _is_ip_literal(host):
+        return None
+    try:
+        # UTS #46 (IDNA 2008) mapping: unlike the stdlib "idna" codec, keeps ß as ß.
+        host = idna.encode(host, uts46=True).decode("ascii")
+    except UnicodeError:
+        return None
+    if len(host) > MAX_HOST_LENGTH:
+        return None
+    if not all(_LABEL_RE.match(label) for label in host.split(".")):
+        return None
+    return host
+
+
+def expand_host(host: str) -> tuple[str, str]:
+    """Return the route hostnames covering a host and its direct subdomains."""
+    return host, WILDCARD_PREFIX + host
+
+
+def _is_ip_literal(host: str) -> bool:
+    try:
+        ipaddress.ip_address(host)
+    except ValueError:
+        return False
+    return True
