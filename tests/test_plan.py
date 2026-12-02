@@ -1,3 +1,4 @@
+from cloudflare_gfwlist_import.networks import canonical_network
 from cloudflare_gfwlist_import.parser import ParseResult
 from cloudflare_gfwlist_import.plan import ExistingRoute, SyncPlan, build_desired, canonical, make_plan
 
@@ -131,3 +132,18 @@ def test_rejected_matches_wildcard_insensitively() -> None:
     plan = make_plan(frozenset({"*.bad.com"}), [], TAG, frozenset({"bad.com"}), tunnel_id=TUNNEL)
     assert plan.to_create == ()
     assert plan.skipped_rejected == 1
+
+
+def test_network_key_matches_canonical_cidr_and_keeps_networks_distinct() -> None:
+    existing = [_managed("1", "2001:DB8::/32"), _managed("2", "10.0.0.0/8"), _managed("3", "10.0.0.0/16")]
+    plan = make_plan(
+        frozenset({"2001:db8::/32", "10.0.0.0/8", "1.2.3.4/32"}),
+        existing,
+        TAG,
+        frozenset(),
+        tunnel_id=TUNNEL,
+        key=canonical_network,
+    )
+    assert plan.to_create == ("1.2.3.4/32",)
+    assert [route.id for route in plan.to_delete] == ["3"]
+    assert plan.kept == 2

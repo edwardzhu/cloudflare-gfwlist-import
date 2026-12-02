@@ -1,14 +1,17 @@
 # Cloudflare-GFWList-Import
 
 Keeps a Cloudflare Tunnel's **private hostname routes** in sync with
-[GFWList](https://github.com/gfwlist/gfwlist) plus your own extra lists. Devices
+[GFWList](https://github.com/gfwlist/gfwlist) plus your own extra lists, and
+optionally its **CIDR (network) routes** in sync with your own IP lists. Devices
 connected with the Cloudflare One (WARP) client then send traffic for those
-domains through the tunnel and out of the machine running `cloudflared`.
+domains and IPs through the tunnel and out of the machine running `cloudflared`.
 
 It runs as a long-lived Docker container:
 
-1. Downloads GFWList (and any extra lists) and parses them into hostnames.
-2. Lists the tunnel's existing hostname routes.
+1. Downloads GFWList (and any extra lists) and parses them into hostnames, and
+   reads any IP lists into CIDR networks.
+2. Lists the account's existing hostname routes (and CIDR routes, if IP lists
+   are configured).
 3. Creates the missing routes and deletes routes it created earlier that are no
    longer listed.
 4. Repeats on an interval (default every 6 hours).
@@ -51,6 +54,7 @@ Keep the token out of your shell history by putting the variables in a file
 | `CLOUDFLARE_TUNNEL_ID` | yes | none | Tunnel UUID (Zero Trust → Networks → Tunnels). |
 | `GFWLIST_URL` | no | `https://raw.githubusercontent.com/gfwlist/gfwlist/master/gfwlist.txt` | GFWList source. |
 | `EXTRA_LISTS` | no | empty | Comma-separated local file paths and/or `http(s)` URLs. |
+| `IP_LISTS` | no | empty | Comma-separated local file paths and/or `http(s)` URLs of IP lists. See [IP lists](#ip-lists). |
 | `SYNC_INTERVAL` | no | `6h` | Integer plus `m`, `h` or `d`: `30m`, `1h`, `12h`, `24h`, `7d`. |
 | `ROUTE_COMMENT` | no | `managed-by:cloudflare-gfwlist-import` | Ownership tag written to and matched on routes. |
 | `DRY_RUN` | no | `false` | Log the planned changes without writing. |
@@ -71,7 +75,7 @@ with these **account** permissions:
 
 | Permission | Level | Used for |
 |---|---|---|
-| Cloudflare One Networks | Edit | List, create and delete hostname routes |
+| Cloudflare One Networks | Edit | List, create and delete hostname and CIDR routes |
 | Cloudflare One Connector: cloudflared | Read | Check that `CLOUDFLARE_TUNNEL_ID` exists |
 
 Under **Account Resources**, include only the account that owns the tunnel.
@@ -102,6 +106,41 @@ docker run ... \
   ghcr.io/edwardzhu/cloudflare-gfwlist-import:latest
 ```
 
+### IP lists
+
+GFWList only has domains. To send specific IPs or ranges through the tunnel as
+well, keep them in a file with one IPv4/IPv6 address or CIDR per line. `#` or `!`
+starts a comment:
+
+```text
+# my IPs
+203.0.113.7
+198.51.100.0/24   # a whole range
+2001:db8::/32
+```
+
+```bash
+docker run ...   -v "$PWD/ips.txt:/config/ips.txt:ro"   -e IP_LISTS=/config/ips.txt   ghcr.io/edwardzhu/cloudflare-gfwlist-import:latest
+```
+
+- Each entry becomes one CIDR route on the tunnel, in the account's default
+  virtual network, with the same `ROUTE_COMMENT`. A single address is sent as
+  `/32` (IPv4) or `/128` (IPv6). Host bits are cleared, so `10.1.2.3/24` becomes
+  `10.1.2.0/24`.
+- Lines that aren't an IP or CIDR are skipped and named in a warning; the rest of
+  the list is still applied.
+- An IP list that fails to download or read stops the run before any change, the
+  same as the domain lists.
+- Removing an entry deletes its route on the next run. An empty IP list deletes
+  every CIDR route the tool created. If `IP_LISTS` is **not set**, CIDR routes are
+  not listed or changed at all, so routes created earlier stay in place.
+- A network already routed by another tunnel (in any virtual network) is skipped
+  and named in the logs. CIDR routes you added by hand are never modified.
+- For traffic to reach the tunnel, the Split Tunnels configuration must send the
+  IPs through WARP. In Exclude mode, remove any excluded range that covers them
+  (private ranges such as `10.0.0.0/8` are excluded by default); in Include mode,
+  add them.
+
 ## How domains become routes
 
 - Each domain `example.com` becomes one route, sent as `*.example.com`.
@@ -112,7 +151,7 @@ docker run ... \
 - `@@` exception lines remove that exact domain. They can't carve a subdomain out
   of a parent domain's wildcard.
 - Regex rules and IP addresses can't be hostname routes. They're skipped and
-  counted in the logs.
+  counted in the logs. Put IPs in an [IP list](#ip-lists) instead.
 - Cloudflare's own domains (`cloudflare.com`, `cloudflare-dns.com`,
   `cloudflare-ipfs.com`, `cloudflarestatus.com`, `one.one.one.one`, and their
   subdomains) are skipped. Cloudflare rejects them with error 1110 "hostname is

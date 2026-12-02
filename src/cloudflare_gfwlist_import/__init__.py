@@ -1,4 +1,4 @@
-"""Sync GFWList (plus extra lists) into a Cloudflare Tunnel's hostname routes."""
+"""Sync GFWList (plus extra lists) into a Cloudflare Tunnel's hostname routes, and IP lists into its CIDR routes."""
 
 import argparse
 import logging
@@ -45,11 +45,12 @@ def main(argv: Sequence[str] | None = None) -> int:
     with httpx.Client() as http, _stop_on_signals(stop):
         run_once = _run_once_factory(settings, api, lambda location: load_source(location, http), stop)
         log.info(
-            "starting: tunnel=%s interval=%s dry_run=%s extra_lists=%d",
+            "starting: tunnel=%s interval=%s dry_run=%s extra_lists=%d ip_lists=%d",
             settings.tunnel_id,
             settings.sync_interval,
             settings.dry_run,
             len(settings.extra_lists),
+            len(settings.ip_lists),
         )
         if args.once:
             return EXIT_OK if run_once(frozenset()).ok else EXIT_RUN_FAILED

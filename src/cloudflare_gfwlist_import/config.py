@@ -36,6 +36,7 @@ class Settings:
     route_comment: str
     dry_run: bool
     log_level: str
+    ip_lists: tuple[str, ...] = ()  # IP/CIDR lists; empty means network routes are not managed
 
 
 def parse_duration(value: str) -> timedelta:
@@ -58,11 +59,12 @@ def load_settings(env: Mapping[str, str] = os.environ) -> Settings:
         account_id=values["CLOUDFLARE_ACCOUNT_ID"],
         tunnel_id=_parse_tunnel_id(values["CLOUDFLARE_TUNNEL_ID"]),
         gfwlist_url=_parse_gfwlist_url(env.get("GFWLIST_URL", "").strip() or DEFAULT_GFWLIST_URL),
-        extra_lists=_parse_extra_lists(env.get("EXTRA_LISTS", "")),
+        extra_lists=_parse_locations("EXTRA_LISTS", env.get("EXTRA_LISTS", "")),
         sync_interval=_parse_named_duration(env.get("SYNC_INTERVAL", "").strip() or DEFAULT_SYNC_INTERVAL),
         route_comment=env.get("ROUTE_COMMENT", "").strip() or DEFAULT_ROUTE_COMMENT,
         dry_run=_parse_bool("DRY_RUN", env.get("DRY_RUN", "")),
         log_level=_parse_log_level(env.get("LOG_LEVEL", "").strip() or DEFAULT_LOG_LEVEL),
+        ip_lists=_parse_locations("IP_LISTS", env.get("IP_LISTS", "")),
     )
 
 
@@ -79,13 +81,14 @@ def _parse_gfwlist_url(value: str) -> str:
     return value
 
 
-def _parse_extra_lists(value: str) -> tuple[str, ...]:
+def _parse_locations(name: str, value: str) -> tuple[str, ...]:
+    """Comma-separated http(s) URLs and/or readable local file paths."""
     entries = tuple(entry.strip() for entry in value.split(",") if entry.strip())
     for entry in entries:
         if entry.startswith(("http://", "https://")):
             continue
         if not os.access(entry, os.R_OK) or not os.path.isfile(entry):
-            raise ConfigError(f"EXTRA_LISTS entry is not a readable file: {entry}")
+            raise ConfigError(f"{name} entry is not a readable file: {entry}")
     return entries
 
 

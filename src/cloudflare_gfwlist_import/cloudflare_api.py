@@ -1,4 +1,4 @@
-"""Thin adapter over the Cloudflare SDK's tunnel hostname routes API."""
+"""Thin adapter over the Cloudflare SDK's tunnel hostname and network (CIDR) routes APIs."""
 
 from typing import Literal, Protocol
 
@@ -25,9 +25,15 @@ class RoutesApi(Protocol):
 
     def delete_route(self, route_id: str) -> None: ...
 
+    def list_networks(self) -> list[ExistingRoute]: ...
+
+    def create_network(self, network: str) -> None: ...
+
+    def delete_network(self, route_id: str) -> None: ...
+
 
 class CloudflareRoutesApi:
-    """Hostname routes of one tunnel, created with a fixed ownership comment."""
+    """Hostname and network routes of one tunnel, created with a fixed ownership comment."""
 
     def __init__(
         self,
@@ -39,6 +45,7 @@ class CloudflareRoutesApi:
     ) -> None:
         self._client = cloudflare.Cloudflare(api_token=api_token, max_retries=max_retries)
         self._routes = self._client.zero_trust.networks.hostname_routes
+        self._networks = self._client.zero_trust.networks.routes
         self._account_id = account_id
         self._tunnel_id = tunnel_id
         self._comment = comment
@@ -76,6 +83,34 @@ class CloudflareRoutesApi:
 
     def delete_route(self, route_id: str) -> None:
         self._routes.delete(route_id, account_id=self._account_id)
+
+    def list_networks(self) -> list[ExistingRoute]:
+        """Every live network (CIDR) route in the account, on any tunnel and virtual network.
+
+        ``ExistingRoute.hostname`` holds the route's network in CIDR notation.
+        """
+        pages = self._networks.list(
+            account_id=self._account_id,
+            is_deleted=False,
+            per_page=LIST_PAGE_SIZE,
+        )
+        return [
+            ExistingRoute(id=route.id, hostname=route.network, comment=route.comment, tunnel_id=route.tunnel_id)
+            for route in pages
+            if route.id and route.network
+        ]
+
+    def create_network(self, network: str) -> None:
+        """Route ``network`` (CIDR) to the tunnel in the account's default virtual network."""
+        self._networks.create(
+            account_id=self._account_id,
+            network=network,
+            tunnel_id=self._tunnel_id,
+            comment=self._comment,
+        )
+
+    def delete_network(self, route_id: str) -> None:
+        self._networks.delete(route_id, account_id=self._account_id)
 
 
 def classify_error(exc: Exception) -> ErrorKind:

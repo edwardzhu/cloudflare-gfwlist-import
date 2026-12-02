@@ -46,6 +46,9 @@ class FakeRoutesApi:
     tunnel_error: Exception | None = None
     calls: list[tuple[str, str]] = field(default_factory=list)
     on_write: object = None
+    networks: list[ExistingRoute] = field(default_factory=list)
+    network_list_error: Exception | None = None
+    networks_listed: bool = False
 
     def check_tunnel(self) -> None:
         if self.tunnel_error:
@@ -65,6 +68,20 @@ class FakeRoutesApi:
 
     def delete_route(self, route_id: str) -> None:
         self.calls.append(("delete", route_id))
+
+    def list_networks(self) -> list[ExistingRoute]:
+        self.networks_listed = True
+        if self.network_list_error:
+            raise self.network_list_error
+        return list(self.networks)
+
+    def create_network(self, network: str) -> None:
+        self.calls.append(("create_network", network))
+        if network in self.create_errors:
+            raise self.create_errors[network]
+
+    def delete_network(self, route_id: str) -> None:
+        self.calls.append(("delete_network", route_id))
 
 
 AUTOPROXY_HEADER = "[AutoProxy 0.2.9]\n"
