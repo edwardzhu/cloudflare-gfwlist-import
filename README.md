@@ -14,8 +14,10 @@ It runs as a long-lived Docker container:
 4. Repeats on an interval (default every 6 hours).
 
 Routes the tool creates carry the comment `managed-by:cloudflare-gfwlist-import`.
-Routes without that exact comment, such as ones you added by hand, are never
-modified or deleted.
+It only deletes routes that are on the configured tunnel and have that exact
+comment. Routes you added by hand, and every route on another tunnel, are never
+modified or deleted. Cloudflare allows each hostname on one tunnel only, so a
+hostname already routed to another tunnel is skipped and named in the logs.
 
 ## Quick start
 
@@ -44,7 +46,7 @@ Keep the token out of your shell history by putting the variables in a file
 
 | Variable | Required | Default | Meaning |
 |---|---|---|---|
-| `CLOUDFLARE_API_TOKEN` | yes | none | API token with **Account → Cloudflare Tunnel → Edit** (or Cloudflare One Networks Write). |
+| `CLOUDFLARE_API_TOKEN` | yes | none | Account API token. See [API token](#api-token). |
 | `CLOUDFLARE_ACCOUNT_ID` | yes | none | Account that owns the tunnel. |
 | `CLOUDFLARE_TUNNEL_ID` | yes | none | Tunnel UUID (Zero Trust → Networks → Tunnels). |
 | `GFWLIST_URL` | no | `https://raw.githubusercontent.com/gfwlist/gfwlist/master/gfwlist.txt` | GFWList source. |
@@ -61,6 +63,23 @@ Command-line flags:
 - `--dry-run`: same as `DRY_RUN=true`.
 
 An invalid configuration exits with code 2 before any network call.
+
+### API token
+
+Create a custom token (My Profile → API Tokens → Create Token → Custom token)
+with these **account** permissions:
+
+| Permission | Level | Used for |
+|---|---|---|
+| Cloudflare One Networks | Edit | List, create and delete hostname routes |
+| Cloudflare One Connector: cloudflared | Read | Check that `CLOUDFLARE_TUNNEL_ID` exists |
+
+Under **Account Resources**, include only the account that owns the tunnel.
+Optionally restrict **Client IP Address Filtering** to the host running the
+container, and set a TTL so the token expires and gets rotated.
+
+A single **Cloudflare Tunnel → Edit** permission also works, but it can manage the
+tunnels themselves, not only their routes. Don't use the Global API Key.
 
 ### Extra lists
 
@@ -106,8 +125,9 @@ docker run ... \
 - Writes run one at a time, about 3 per second, to stay under Cloudflare's API
   rate limit. The **first run takes roughly 45 minutes**; later runs make only a
   handful of calls.
-- Hostnames that Cloudflare permanently rejects (for example, one already routed
-  to another tunnel) are logged and skipped until the container restarts.
+- Hostnames that Cloudflare permanently rejects (for example, one routed to
+  another tunnel between listing and creating) are logged and skipped until the
+  container restarts.
 - A 401/403 response (wrong token or permissions) stops the run immediately.
 - `docker stop` stops the container promptly, even in the middle of a run.
 

@@ -9,6 +9,7 @@ from cloudflare_gfwlist_import.plan import ExistingRoute
 
 ACCOUNT = "0123456789abcdef0123456789abcdef"
 TUNNEL = "f70ff985-a4ef-4643-bbbc-4a0ed4fc8415"
+OTHER_TUNNEL = "0b0b0b0b-0000-4000-8000-000000000000"
 TAG = "managed-by:cloudflare-gfwlist-import"
 BASE = f"https://api.cloudflare.com/client/v4/accounts/{ACCOUNT}/zerotrust/routes/hostname"
 
@@ -17,8 +18,8 @@ def _api() -> CloudflareRoutesApi:
     return CloudflareRoutesApi(api_token="test-token", account_id=ACCOUNT, tunnel_id=TUNNEL, comment=TAG, max_retries=0)
 
 
-def _route(route_id: str, hostname: str, comment: str | None = TAG) -> dict[str, object]:
-    return {"id": route_id, "hostname": hostname, "comment": comment, "tunnel_id": TUNNEL, "tun_type": "cfd_tunnel"}
+def _route(route_id: str, hostname: str, comment: str | None = TAG, tunnel_id: str = TUNNEL) -> dict[str, object]:
+    return {"id": route_id, "hostname": hostname, "comment": comment, "tunnel_id": tunnel_id, "tun_type": "cfd_tunnel"}
 
 
 def _page(routes: list[dict[str, object]], page: int) -> httpx.Response:
@@ -47,17 +48,17 @@ def test_list_paginates_and_maps() -> None:
     route = respx.get(BASE)
     route.side_effect = [
         _page([_route("1", "a.com"), _route("2", "*.a.com")], 1),
-        _page([_route("3", "b.com", None)], 2),
+        _page([_route("3", "b.com", None, OTHER_TUNNEL)], 2),
         _page([], 3),
     ]
     routes = _api().list_routes()
     assert routes == [
-        ExistingRoute(id="1", hostname="a.com", comment=TAG),
-        ExistingRoute(id="2", hostname="*.a.com", comment=TAG),
-        ExistingRoute(id="3", hostname="b.com", comment=None),
+        ExistingRoute(id="1", hostname="a.com", comment=TAG, tunnel_id=TUNNEL),
+        ExistingRoute(id="2", hostname="*.a.com", comment=TAG, tunnel_id=TUNNEL),
+        ExistingRoute(id="3", hostname="b.com", comment=None, tunnel_id=OTHER_TUNNEL),
     ]
     first = route.calls[0].request.url.params
-    assert first["tunnel_id"] == TUNNEL
+    assert "tunnel_id" not in first  # every tunnel, so routes elsewhere in the account are seen
     assert first["is_deleted"] == "false"
     assert first["per_page"] == "1000"
     assert route.calls[0].request.headers["authorization"] == "Bearer test-token"

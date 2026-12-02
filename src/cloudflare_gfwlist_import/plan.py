@@ -12,6 +12,7 @@ class ExistingRoute:
     id: str
     hostname: str
     comment: str | None
+    tunnel_id: str | None
 
 
 @dataclass(frozen=True)
@@ -20,6 +21,7 @@ class SyncPlan:
     to_delete: tuple[ExistingRoute, ...]
     kept: int
     skipped_rejected: int
+    routed_elsewhere: tuple[str, ...]  # desired hostnames another tunnel already routes
 
 
 def canonical(hostname: str) -> str:
@@ -45,17 +47,42 @@ def make_plan(
     existing: Sequence[ExistingRoute],
     comment: str,
     rejected: frozenset[str],
+    *,
+    tunnel_id: str,
 ) -> SyncPlan:
     """Decide which managed routes to create and delete.
 
-    Routes whose comment is not exactly ``comment`` are foreign: never deleted,
-    and a desired hostname they already cover is not created again.
+    ``existing`` holds every route in the account. Only routes on ``tunnel_id``
+    whose comment is exactly ``comment`` are managed. Every other route is
+    foreign: it is never deleted, and a desired hostname it already covers is not
+    created again (Cloudflare allows each hostname on one tunnel only).
     """
     wanted = frozenset(canonical(name) for name in desired)
-    managed = [route for route in existing if route.comment == comment]
-    foreign = frozenset(canonical(route.hostname) for route in existing if route.comment != comment)
+    on_tunnel = [route for route in existing if _same_tunnel(route.tunnel_id, tunnel_id)]
+    managed = [route for route in on_tunnel if route.comment == comment]
+    foreign_here = frozenset(canonical(route.hostname) for route in on_tunnel if route.comment != comment)
+    elsewhere = frozenset(
+        canonical(route.hostname) for route in existing if not _same_tunnel(route.tunnel_id, tunnel_id)
+    )
 
-    seen: set[str] = set()
+    kept, to_delete = _keep_or_delete(managed, wanted)
+    missing = wanted - kept - foreign_here
+    routed_elsewhere = missing & elsewhere
+    blocked = (missing - routed_elsewhere) & rejected
+    return SyncPlan(
+        to_create=tuple(sorted(missing - routed_elsewhere - blocked)),
+        to_delete=to_delete,
+        kept=len(kept),
+        skipped_rejected=len(blocked),
+        routed_elsewhere=tuple(sorted(routed_elsewhere)),
+    )
+
+
+def _keep_or_delete(
+    managed: Sequence[ExistingRoute], wanted: frozenset[str]
+) -> tuple[frozenset[str], tuple[ExistingRoute, ...]]:
+    """Keep the first managed route per wanted hostname; delete unwanted ones and duplicates."""
+    kept: set[str] = set()
     seen_ids: set[str] = set()
     to_delete: list[ExistingRoute] = []
     for route in managed:
@@ -63,16 +90,13 @@ def make_plan(
             continue  # the same route returned twice by pagination
         seen_ids.add(route.id)
         key = canonical(route.hostname)
-        if key not in wanted or key in seen:
+        if key not in wanted or key in kept:
             to_delete.append(route)
         else:
-            seen.add(key)
+            kept.add(key)
+    return frozenset(kept), tuple(to_delete)
 
-    missing = wanted - seen - foreign
-    blocked = missing & rejected
-    return SyncPlan(
-        to_create=tuple(sorted(missing - blocked)),
-        to_delete=tuple(to_delete),
-        kept=len(seen),
-        skipped_rejected=len(blocked),
-    )
+
+def _same_tunnel(route_tunnel_id: str | None, tunnel_id: str) -> bool:
+    """A route with no tunnel ID is never treated as ours, so it is never deleted."""
+    return route_tunnel_id is not None and route_tunnel_id.lower() == tunnel_id.lower()
